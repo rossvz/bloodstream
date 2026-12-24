@@ -15,7 +15,9 @@ librespot-connect = { version = "=0.8.0", default-features = false }
 librespot-core = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
 librespot-oauth = { version = "=0.8.0", default-features = false, features = ["rustls-tls-webpki-roots"] }
 librespot-playback = { version = "=0.8.0", default-features = false, features = ["rodio-backend", "rustls-tls-webpki-roots"] }
+librespot-protocol = { version = "=0.8.0", default-features = false }
 log = "0.4"
+protobuf = "3.7"
 sha1 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 

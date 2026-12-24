@@ -8,6 +8,7 @@ shareable extern service EngineSys {
     fn start(dir: [u8], name: [u8]) = "bs_engine_start";
     fn stop() = "bs_engine_stop";
     fn state() -> i32 = "bs_engine_state";
+    fn rootlist() -> i32 = "bs_engine_rootlist";
     fn message(mut out: [u8]) -> i32 = "bs_engine_message";
     fn device_id(dir: [u8], name: [u8], mut out: [u8]) -> i32 = "bs_engine_device_id";
     fn has_login(dir: [u8]) -> i32 = "bs_engine_has_login";
@@ -19,7 +20,7 @@ priv const ENGINE_READY: i32 = 2i32;
 priv const ENGINE_NEEDS_LOGIN: i32 = 4i32;
 priv const ENGINE_SHARED: i32 = 5i32;
 
-priv fn engine_dir(cfg: Config) -> str { "${cfg.dir}/engine" }
+pub fn engine_dir(cfg: Config) -> str { "${cfg.dir}/engine" }
 
 /// The player's name in Spotify's device list. It must differ from the Spotify app's.
 pub fn engine_name(names: Vec<str>) -> str {
@@ -54,6 +55,9 @@ pub fn engine_message() -> str needs { EngineSys } {
     let n = EngineSys.message(mut buf[..])
     std.bytes.to_str(buf[0..n.to_u64()]) ?? ""
 }
+
+/// Goes up each time the player has saved a changed list of playlist folders.
+pub fn rootlist_version() -> i32 needs { EngineSys } { EngineSys.rootlist() }
 
 /// Whether the built-in player is on Spotify now, run by this or another bloodstream here.
 pub fn engine_up() -> bool needs { EngineSys } {

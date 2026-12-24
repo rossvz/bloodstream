@@ -6,6 +6,22 @@ pub fn fetch(session: std.sync.Mutex<Session>, job: Load) -> Msg needs { http.Cl
     try {
         let v = get_json(session, path)?
         let (items, next) = read_page(job.key, job.offset, v)
+        if job.key == "playlists" {
+            // Read after the reply, so a list saved meanwhile is not missed.
+            let dir: str = session.with({ mut s => engine_dir(s.cfg) })
+            let rootlist = std.sys.Fs.read_text("$dir/rootlist") ?? ""
+            if !rootlist.is_empty() {
+                // Folders can hold playlists from any page, so all pages are needed.
+                while next != 0 {
+                    let at = next
+                    let more = get_json(session, route(job.key, at))?
+                    let (rows, after) = read_page(job.key, at, more)
+                    items.append_move(move rows)
+                    next = after
+                }
+                items = arrange(rootlist, items)
+            }
+        }
         Msg.Loaded { key: job.key.clone(), offset: job.offset, next, items: move items }
     } catch {
         ApiError { status, message } => {
@@ -219,9 +235,15 @@ pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg
 }
 
 /// Drives debouncing, the progress bar and polling.
-pub fn ticker(out: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Clock, terminal.TermWakeSys } {
+pub fn ticker(out: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Clock, terminal.TermWakeSys, EngineSys } {
+    let folders: i32 = 0
     while !out.is_closed() {
         std.sys.Clock.sleep(std.time.millis(60))
+        let version = rootlist_version()
+        if version != folders {
+            folders = version
+            deliver(out, waker, .FoldersChanged)
+        }
         // Skip the tick when the interface is behind.
         if out.len() == 0 {
             let _ = out.try_send(Msg.Tick)

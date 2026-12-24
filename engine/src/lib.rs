@@ -33,9 +33,11 @@ use librespot_playback::{
     mixer::{self, MixerConfig},
     player::Player,
 };
+use librespot_protocol::playlist4_external::SelectedListContent;
 use log::{error, info, warn};
+use protobuf::Message;
 use sha1::{Digest, Sha1};
-use tokio::{sync::watch, time::timeout};
+use tokio::{sync::watch, task::JoinSet, time::timeout};
 
 // Keep in step with `engine_state` in engine.blood.
 const OFF: c_int = 0;
@@ -48,6 +50,8 @@ const NEEDS_LOGIN: c_int = 4;
 const SHARED: c_int = 5;
 
 static STATE: AtomicI32 = AtomicI32::new(OFF);
+/// Counts the changes of the `rootlist` file.
+static ROOTLIST: AtomicI32 = AtomicI32::new(0);
 static MESSAGE: Mutex<String> = Mutex::new(String::new());
 static RUNNING: Mutex<Option<Running>> = Mutex::new(None);
 
@@ -207,6 +211,9 @@ async fn serve(dir: &str, name: &str, id: &str, stop: &mut watch::Receiver<bool>
     };
     set(READY, "");
     info!("ready as \"{name}\"");
+    // Dropping the set on return stops the task.
+    let mut background = JoinSet::new();
+    background.spawn(follow_rootlist(session.clone(), PathBuf::from(dir).join("rootlist")));
     tokio::pin!(task);
     tokio::select! {
         () = &mut task => End::Lost("the connection to Spotify dropped".into()),
@@ -217,6 +224,81 @@ async fn serve(dir: &str, name: &str, id: &str, stop: &mut watch::Receiver<bool>
             session.shutdown();
             End::Stopped
         }
+    }
+}
+
+/// Undoes the encoding of folder names: `+` for a space, `%XX` for a byte. Control characters
+/// are dropped, since a line break would split the entry.
+fn folder_name(encoded: &str) -> String {
+    let b = encoded.as_bytes();
+    let hex = |i: usize| b.get(i).and_then(|c| (*c as char).to_digit(16));
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(high), Some(low)) => {
+                out.push((high * 16 + low) as u8);
+                i += 2;
+            }
+            (b'+', ..) => out.push(b' '),
+            (c, ..) => out.push(c),
+        }
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).chars().filter(|c| !c.is_control()).collect()
+}
+
+/// One entry of the user's playlist list as a line for `parse_rootlist` in folders.blood, or
+/// nothing for entries that are neither playlists nor folders.
+fn rootlist_line(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("spotify:")?;
+    if let Some(group) = rest.strip_prefix("start-group:") {
+        let (id, name) = group.split_once(':').unwrap_or((group, ""));
+        return Some(format!("folder {id} {}\n", folder_name(name)));
+    }
+    if rest.starts_with("end-group:") {
+        return Some("end\n".into());
+    }
+    // Old entries read `spotify:user:NAME:playlist:ID`.
+    let (kind, id) = rest.rsplit_once(':')?;
+    (kind == "playlist" || kind.ends_with(":playlist")).then(|| format!("playlist {id}\n"))
+}
+
+/// The user's playlists and folders in their own order, which the Web API does not give.
+async fn fetch_rootlist(session: &Session) -> Result<String, Error> {
+    let mut out = String::new();
+    let mut from = 0;
+    loop {
+        let reply = session.spclient().get_rootlist(from, Some(500)).await?;
+        let list = SelectedListContent::parse_from_bytes(&reply)?;
+        let items = &list.contents.items;
+        out.extend(items.iter().filter_map(|item| rootlist_line(item.uri())));
+        from += items.len();
+        if items.is_empty() || from >= usize::try_from(list.length()).unwrap_or(0) {
+            return Ok(out);
+        }
+    }
+}
+
+/// Keeps the file at `path` in step with Spotify. It outlives the program, so the folders are
+/// there at once on the next start.
+async fn follow_rootlist(session: Session, path: PathBuf) {
+    loop {
+        match fetch_rootlist(&session).await {
+            Ok(text) if fs::read_to_string(&path).is_ok_and(|old| old == text) => {}
+            Ok(text) => {
+                // bloodstream may be reading it.
+                let new = path.with_extension("new");
+                match fs::write(&new, text).and_then(|()| fs::rename(&new, &path)) {
+                    Ok(()) => {
+                        ROOTLIST.fetch_add(1, Ordering::Release);
+                    }
+                    Err(e) => warn!("saving the playlist folders: {e}"),
+                }
+            }
+            Err(e) => warn!("reading the playlist folders: {e}"),
+        }
+        tokio::time::sleep(Duration::from_secs(120)).await;
     }
 }
 
@@ -347,6 +429,12 @@ pub extern "C" fn bs_engine_state() -> c_int {
     STATE.load(Ordering::Acquire)
 }
 
+/// Goes up each time the `rootlist` file changes.
+#[unsafe(no_mangle)]
+pub extern "C" fn bs_engine_rootlist() -> c_int {
+    ROOTLIST.load(Ordering::Acquire)
+}
+
 /// Why the player is not ready. Returns the length written.
 ///
 /// # Safety
@@ -434,6 +522,19 @@ mod tests {
         assert_eq!(device_id("arch", "/a"), device_id("arch", "/a"));
         assert_ne!(device_id("arch", "/a"), device_id("mac", "/a"));
         assert_eq!(device_id("arch", "/a").len(), 40);
+    }
+
+    #[test]
+    fn rootlist_entries_become_lines() {
+        let line = |uri| rootlist_line(uri).unwrap_or_default();
+        assert_eq!(line("spotify:playlist:abc"), "playlist abc\n");
+        assert_eq!(line("spotify:user:ross:playlist:abc"), "playlist abc\n");
+        assert_eq!(line("spotify:start-group:12ab:Road+trip+%26+caf%C3%A9"), "folder 12ab Road trip & café\n");
+        assert_eq!(line("spotify:start-group:12ab:100%+a%0Ab"), "folder 12ab 100% ab\n");
+        assert_eq!(line("spotify:start-group:12ab"), "folder 12ab \n");
+        assert_eq!(line("spotify:end-group:12ab"), "end\n");
+        assert_eq!(line("spotify:collection"), "");
+        assert_eq!(line("spotify:user:ross:collection"), "");
     }
 
     #[test]
