@@ -1,0 +1,72 @@
+namespace bloodstream
+
+// The built-in player: the Rust library in engine/, linked into this program. It is a Spotify
+// device of its own, so music plays here without the Spotify app and stops on quit.
+
+// Shareable: the C functions guard their state with locks and atomics.
+shareable extern service EngineSys {
+    fn start(dir: [u8], name: [u8]) = "bs_engine_start";
+    fn stop() = "bs_engine_stop";
+    fn state() -> i32 = "bs_engine_state";
+    fn message(mut out: [u8]) -> i32 = "bs_engine_message";
+    fn device_id(dir: [u8], name: [u8], mut out: [u8]) -> i32 = "bs_engine_device_id";
+    fn has_login(dir: [u8]) -> i32 = "bs_engine_has_login";
+    fn login(dir: [u8], manual: i32) -> i32 = "bs_engine_login";
+}
+
+// Keep in step with engine/src/lib.rs.
+priv const ENGINE_READY: i32 = 2i32;
+priv const ENGINE_NEEDS_LOGIN: i32 = 4i32;
+priv const ENGINE_SHARED: i32 = 5i32;
+
+priv fn engine_dir(cfg: Config) -> str { "${cfg.dir}/engine" }
+
+/// The player's name in Spotify's device list. It must differ from the Spotify app's.
+pub fn engine_name(names: Vec<str>) -> str {
+    if names.is_empty() { "bloodstream" } else { "${names[0]} (bloodstream)" }
+}
+
+pub fn wants_engine(cfg: Config) -> bool { cfg.player != "app" }
+
+pub fn engine_has_login(cfg: Config) -> bool needs { EngineSys } {
+    let dir = engine_dir(cfg)
+    EngineSys.has_login(std.bytes.of_str(dir).view_of()) != 0
+}
+
+/// The id of this computer's built-in player, or "" when it is not set up.
+pub fn engine_id(cfg: Config, names: Vec<str>) -> str needs { EngineSys } {
+    if !wants_engine(cfg) || !engine_has_login(cfg) { return "" }
+    let dir = engine_dir(cfg)
+    let name = engine_name(names)
+    let buf: [u8; 64] = [0u8; 64]
+    let n = EngineSys.device_id(std.bytes.of_str(dir).view_of(), std.bytes.of_str(name).view_of(), mut buf[..])
+    std.bytes.to_str(buf[0..n.to_u64()]) ?? ""
+}
+
+pub fn start_engine(cfg: Config, names: Vec<str>) needs { EngineSys } {
+    let dir = engine_dir(cfg)
+    let name = engine_name(names)
+    EngineSys.start(std.bytes.of_str(dir).view_of(), std.bytes.of_str(name).view_of())
+}
+
+pub fn engine_message() -> str needs { EngineSys } {
+    let buf: [u8; 256] = [0u8; 256]
+    let n = EngineSys.message(mut buf[..])
+    std.bytes.to_str(buf[0..n.to_u64()]) ?? ""
+}
+
+/// Whether the built-in player is on Spotify now, run by this or another bloodstream here.
+pub fn engine_up() -> bool needs { EngineSys } {
+    let state = EngineSys.state()
+    state == ENGINE_READY || state == ENGINE_SHARED
+}
+
+pub fn engine_needs_login() -> bool needs { EngineSys } { EngineSys.state() == ENGINE_NEEDS_LOGIN }
+
+/// Asks Spotify, through the browser, to let this program play music. Blocks until answered.
+pub fn engine_login(cfg: Config, manual: bool) needs { EngineSys } fails { AppError } {
+    let dir = engine_dir(cfg)
+    if EngineSys.login(std.bytes.of_str(dir).view_of(), if manual { 1i32 } else { 0i32 }) == 0 {
+        fail app_error("the player could not log in: ${engine_message()}")
+    }
+}

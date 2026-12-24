@@ -7,6 +7,8 @@ pub struct Config {
     port: u64 = 8888,
     /// Spotify's name for this computer, when it differs from the computer's own.
     device: str = "",
+    /// "app" plays through the Spotify app instead of the built-in player.
+    player: str = "",
     /// Where the config and login are kept, resolved once at startup.
     dir: str = "",
     api_base: str = "https://api.spotify.com/v1",
@@ -48,6 +50,7 @@ pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { AppErro
         cfg.client_id = jstr(v, "client_id")
         cfg.client_secret = jstr(v, "client_secret")
         cfg.device = jstr(v, "device")
+        cfg.player = jstr(v, "player")
         let port = jnum(v, "port")
         if port > 0 && port < 65536 { cfg.port = port }
     }
@@ -94,6 +97,10 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { AppErr
     if !cfg.device.is_empty() {
         out.push(", ")
         json_field(mut out, "device", cfg.device)
+    }
+    if !cfg.player.is_empty() {
+        out.push(", ")
+        json_field(mut out, "player", cfg.player)
     }
     out.push(", \"port\": ${cfg.port}}\n")
     write_private("$dir/config.json", out)?

@@ -3,7 +3,12 @@ Package {
     version: "0.1.0"
     entry: "bloodstream.main"
     toolchain: "0.0.22"
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: ["bs_engine_*"]
+        common: Link { lib_dirs: [".blood/engine/release"], libs: ["bloodstream_engine"] }
+        linux: Link { libs: ["asound", "gcc_s", "util", "rt", "pthread", "m", "dl"] }
+        macos: Link { libs: ["objc", "iconv"], frameworks: ["AudioToolbox", "CoreAudio", "CoreFoundation", "Foundation", "IOKit", "Security", "SystemConfiguration"] }
+    }
     deps: [
         Dep { name: "tui", source: .Blood, caps: [.Env], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
