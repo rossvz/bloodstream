@@ -1,3 +1,5 @@
+# Checks every change on Linux, and publishes a release for each push to main.
+# Mac runners can take many minutes to start, so macos.yml adds the Mac build afterwards.
 name: release
 on:
   push:
@@ -7,13 +9,10 @@ on:
 permissions:
   contents: read
 
-# Runs can finish out of order, which would publish an older commit as the latest release.
+# One at a time on main, so an older commit is never published after a newer one.
 concurrency:
-  group: release-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  BLOOD_VERSION: 0.0.22
+  group: linux-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
@@ -27,48 +26,14 @@ jobs:
             target: linux-arm64
             # The default arm64 CPU baseline excludes older boards.
             cpu: generic
-          - os: macos-15
-            target: macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Install Blood
-        run: |
-          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Install the ALSA headers
-        if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - uses: actions/cache@v4
+      - uses: ./.github/actions/build
         with:
-          path: |
-            ~/.cargo/registry
-            .blood/engine
-          key: engine-${{ matrix.target }}-${{ hashFiles('engine/**') }}
-          restore-keys: engine-${{ matrix.target }}-
-      - name: Build the player
-        working-directory: engine
-        run: |
-          cargo build --release --locked
-          cargo test --release --locked
-      - name: Fetch dependencies
-        run: blood pkg fetch
-      - run: blood check
-      - run: blood test
-      - name: Build
-        env:
-          CPU: ${{ matrix.cpu }}
-        run: |
-          if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
-          # Stamped so `bloodstream update` can tell which release it is.
-          perl -pi -e 's/^(pub const VERSION: str = ").*"/${1}0.1.$ENV{GITHUB_RUN_NUMBER}"/' update.blood
-          blood build bloodstream.main --release -o bloodstream
-          ./bloodstream --version | grep -F "0.1.$GITHUB_RUN_NUMBER"
-      - name: Package
-        run: |
-          mkdir dist
-          tar -czf "dist/bloodstream-${{ matrix.target }}.tar.gz" bloodstream README.md
+          target: ${{ matrix.target }}
+          version: 0.1.${{ github.run_number }}
+          cpu: ${{ matrix.cpu }}
       - uses: actions/upload-artifact@v4
         with:
           name: bloodstream-${{ matrix.target }}
@@ -93,6 +58,7 @@ jobs:
         run: |
           cd dist
           sha256sum *.tar.gz > SHA256SUMS.txt
+          # macos.yml marks it as the latest once it has the Mac build too.
           gh release create "$TAG" *.tar.gz SHA256SUMS.txt \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "$TAG" --generate-notes --latest
+            --title "$TAG" --generate-notes --latest=false

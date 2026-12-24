@@ -18,7 +18,7 @@ Music plays on the computer you run bloodstream on, through a player built into 
 
 ### From a release
 
-Every merge to `main` publishes a release. On an Apple Silicon Mac:
+Every merge to `main` publishes a release. The Mac build joins it later, once GitHub has a Mac free, and this link gives the newest release that has one. On an Apple Silicon Mac:
 
 ```sh
 curl -fsSLO https://github.com/rossvz/bloodstream/releases/latest/download/bloodstream-macos-arm64.tar.gz
@@ -44,7 +44,7 @@ This installs the Blood 0.0.22 compiler into `~/.blood` and Rust into `~/.cargo`
 bloodstream update
 ```
 
-This replaces the `bloodstream` you ran with the latest release, wherever it is installed. It needs no compiler, and it also replaces a build you made from source.
+This replaces the `bloodstream` you ran with the newest release that has a build for your computer, wherever it is installed. It needs no compiler, and it also replaces a build you made from source.
 
 ## Log in
 

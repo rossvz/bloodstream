@@ -1,0 +1,58 @@
+# Adds the Mac build to the newest release, then marks that release as the latest.
+name: macos
+on:
+  workflow_run:
+    workflows: [release]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# A run keeps its place in the queue for a Mac, and builds whatever is newest when it gets one.
+# Releases published in the meantime share a single waiting run.
+concurrency:
+  group: macos
+
+jobs:
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: macos-15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Find the newest release
+        id: newest
+        run: |
+          tag=$(gh release list --limit 100 --json tagName --jq '[.[].tagName | select(startswith("v0.1."))] | max_by(split(".")[2] | tonumber)')
+          assets=$(gh release view "$tag" --json assets --jq '.assets[].name')
+          if printf '%s\n' "$assets" | grep -qx bloodstream-macos-arm64.tar.gz; then
+            echo "$tag already has a Mac build."
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.newest.outputs.tag
+        with:
+          ref: ${{ steps.newest.outputs.tag }}
+      - uses: ./.github/actions/build
+        if: steps.newest.outputs.tag
+        with:
+          target: macos-arm64
+          version: ${{ steps.newest.outputs.version }}
+      - name: Add it to the release
+        if: steps.newest.outputs.tag
+        env:
+          TAG: ${{ steps.newest.outputs.tag }}
+        run: |
+          cd dist
+          gh release download "$TAG" --pattern SHA256SUMS.txt
+          shasum -a 256 bloodstream-macos-arm64.tar.gz >> SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release upload "$TAG" bloodstream-macos-arm64.tar.gz
+          gh release edit "$TAG" --latest
