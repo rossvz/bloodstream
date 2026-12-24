@@ -2,7 +2,7 @@
 
 Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood).
 
-![Liked songs, with the sidebar on the left and the player along the bottom](docs/liked.png)
+![Liked songs, with the sidebar and album artwork on the left and the player along the bottom](docs/liked.png)
 
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
