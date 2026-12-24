@@ -158,3 +158,71 @@ test "random session: lists stay whole and finish loading" (seed: u64) {
         problem.is_empty()
     }
 }
+
+/// JSON of any shape, with the names Spotify uses in likely and unlikely places.
+priv fn odd_json(mut t: std.Tape, depth: u64) -> str {
+    let names = ["item", "track", "album", "artists", "images", "id", "uri", "next", "url", "width", "duration_ms", "release_date", "owner", "show", "volume_percent"]
+    let kinds = ["track", "episode", "artist", "album", "playlist", ""]
+    let choice = t.pick(if depth == 0 { 4 } else { 10 })
+    if choice == 0 { return "null" }
+    if choice == 1 { return if t.bool() { "true" } else { "false" } }
+    if choice == 2 { return json_str(t.utf8(12)) }
+    if choice == 3 { return "${t.int_span(-5, 3_000_000_000)}" }
+    let list = choice < 6
+    let parts: Vec<str> = []
+    if !list { parts.push("\"type\": \"${kinds[t.pick(6)]}\", \"name\": ${json_str(t.utf8(12))}") }
+    for _ in 0..t.pick(5) {
+        let value = odd_json(mut t, depth - 1)
+        parts.push(if list { value } else { "\"${names[t.pick(names.len())]}\": $value" })
+    }
+    let inside = std.text.join(parts, ", ")
+    if list { "[$inside]" } else { "{$inside}" }
+}
+
+/// A reply whose lists hold odd entries, and are sometimes not lists at all.
+priv fn odd_reply(mut t: std.Tape) -> str {
+    let parts: Vec<str> = []
+    for name in ["items", "queue", "devices", "currently_playing", "item", "device", "next"] { parts.push("\"$name\": ${odd_json(mut t, 3)}") }
+    for name in ["tracks", "artists", "albums", "playlists"] { parts.push("\"$name\": {\"items\": ${odd_json(mut t, 3)}, \"next\": ${odd_json(mut t, 0)}}") }
+    "{${std.text.join(parts, ", ")}}"
+}
+
+test "random replies never crash the reader" (seed: u64) {
+    verify.property(name: "replies", seed: seed + 1, trials: 500) { mut t =>
+        let v = json(odd_reply(mut t))
+        let keys = ["search:all:x", "search:track:x", "liked", "queue", "devices", "recent", "album:1", "playlist:1", "artist:1"]
+        let (items, _) = read_page(keys[t.pick(keys.len())], t.pick(2000), v)
+        let playing = parse_playing(v)
+        for item in items { if item.kind != .Header && item.kind != .Device && item.name.is_empty() { return false } }
+        v.is_object() && playing.active
+    }
+}
+
+test "text survives the trip through a login address" {
+    verify.property(name: "query", trials: 500) { mut t =>
+        let text = t.utf8(40)
+        let q = ""
+        form_encode(mut q, "other", t.utf8(10))
+        form_encode(mut q, "code", text)
+        query_param("/callback?$q", "code") == Option.Some(text.clone())
+    }
+}
+
+/// Runs on every tick of the clock, about 16 times a second, so it must not use the heap.
+@budget(max_heap_allocs: 0)
+priv fn quiet_tick(mut app: App) -> bool { receive(mut app, .Tick) }
+
+/// Traps if the work grows with the square of the list, as it once did.
+@budget(max_steps: 2_000_000)
+priv fn bounded_jump(mut app: App) { let _ = key(mut app, 'G', 0u8) }
+
+test "waiting costs nothing and long lists stay quick" {
+    let app = long_list(2000)
+    app.next_poll = 1_000
+    for i in 0..100 {
+        app.now = i
+        assert !quiet_tick(mut app)
+    }
+    bounded_jump(mut app)
+    assert app.page.selected == 1999
+}

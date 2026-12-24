@@ -167,9 +167,9 @@ priv const MARKS: [u32; 24] = [
 pub fn picture_row(row: u64, cols: u64) -> str {
     let out = ""
     for col in 0..cols {
-        push_scalar(mut out, 0x10eeee)
-        push_scalar(mut out, MARKS[row])
-        push_scalar(mut out, MARKS[col])
+        std.text.push_scalar(mut out, 0x10eeee)
+        std.text.push_scalar(mut out, MARKS[row])
+        std.text.push_scalar(mut out, MARKS[col])
     }
     out
 }

@@ -17,8 +17,8 @@ priv const OPEN_WAIT: u64 = 20u64;
 pub fn plain_name(name: str) -> str {
     let out = ""
     for c in name.chars() {
-        if c >= 'A' && c <= 'Z' { push_scalar(mut out, c + 32) }
-        else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 128 && c != '’') { push_scalar(mut out, c) }
+        if c >= 'A' && c <= 'Z' { std.text.push_scalar(mut out, c + 32) }
+        else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 128 && c != '’') { std.text.push_scalar(mut out, c) }
     }
     out
 }

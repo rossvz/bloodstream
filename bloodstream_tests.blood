@@ -161,10 +161,11 @@ test "q types in the search box and quits elsewhere" {
 }
 
 test "non-ASCII input is kept whole" {
-    let s = ""
-    push_scalar(mut s, 'ö')
-    push_scalar(mut s, '♪')
-    assert s == "ö♪"
+    let app = searching()
+    type_text(mut app, "ö♪")
+    assert app.query == "ö♪"
+    let _ = key(mut app, terminal.KEY_BACKSPACE, 0u8)
+    assert app.query == "ö"
 }
 
 test "the screen shows results and the player" {
