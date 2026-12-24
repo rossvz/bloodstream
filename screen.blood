@@ -325,11 +325,11 @@ priv fn draw_progress(app: App, mut v: tui.View<Msg>, p: Palette, width: u64) {
     }
 }
 
-/// Shuffle and repeat, shown only while they are on.
+/// Shuffle and repeat, as quiet icons shown only while they are on.
 priv fn draw_modes(app: App, mut v: tui.View<Msg>, p: Palette) {
-    if app.playing.shuffle { v.text("Shuffle", .{ foreground: p.accent }) }
-    if app.playing.repeat == "context" { v.text("Repeat", .{ foreground: p.accent }) }
-    if app.playing.repeat == "track" { v.text("Repeat one", .{ foreground: p.accent }) }
+    if app.playing.shuffle { v.text("⇄", .{ foreground: p.subtext }) }
+    if app.playing.repeat == "context" { v.text("↻", .{ foreground: p.subtext }) }
+    if app.playing.repeat == "track" { v.text("↻ 1", .{ foreground: p.subtext }) }
 }
 
 priv fn draw_player(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
@@ -358,8 +358,11 @@ priv fn draw_player(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
             if on {
                 v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
                     v.text_untrusted(app.playing.artists, .{ width: .Fixed(edge.to_u16()), foreground: p.subtext })
-                    v.row(tui.Box { width: .Fixed(middle.to_u16()), gap: 2u8, justify: .Center }) { mut v => draw_modes(app, mut v, p) }
-                    v.row(tui.Box { width: .Fixed(edge.to_u16()), justify: .End }) { mut v => draw_bar(mut v, p, app.playing.volume, 100, 10) }
+                    v.spacer(.Fixed(middle.to_u16()), .Fixed(1u16))
+                    v.row(tui.Box { width: .Fixed(edge.to_u16()), gap: 2u8, justify: .End }) { mut v =>
+                        v.row(tui.Box { gap: 1u8 }) { mut v => draw_modes(app, mut v, p) }
+                        v.row { mut v => draw_bar(mut v, p, app.playing.volume, 100, 10) }
+                    }
                 }
             }
         } else {
