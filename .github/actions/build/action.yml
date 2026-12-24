@@ -1,0 +1,67 @@
+name: Check and build
+description: Runs the checks, then builds and packages bloodstream into dist/.
+inputs:
+  target:
+    description: Platform name used in the archive, such as linux-x86_64.
+    required: true
+  version:
+    description: Version stamped into the program, without the v.
+    required: true
+  cpu:
+    description: Overrides Blood's default CPU baseline.
+    default: ""
+runs:
+  using: composite
+  steps:
+    - name: Install Blood
+      shell: bash
+      env:
+        BLOOD_VERSION: 0.0.22
+      run: |
+        curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+        sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - name: Install the ALSA headers
+      if: runner.os == 'Linux'
+      shell: bash
+      run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+    - uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          .blood/engine
+        key: engine-${{ inputs.target }}-${{ hashFiles('engine/**') }}
+        restore-keys: engine-${{ inputs.target }}-
+    - name: Build the player
+      shell: bash
+      working-directory: engine
+      run: |
+        cargo build --release --locked
+        cargo test --release --locked
+    - name: Fetch dependencies
+      shell: bash
+      run: blood pkg fetch
+    - name: Check
+      shell: bash
+      run: blood check
+    - name: Test
+      shell: bash
+      run: blood test
+    - name: Build
+      shell: bash
+      env:
+        CPU: ${{ inputs.cpu }}
+        VERSION: ${{ inputs.version }}
+      run: |
+        if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
+        # Stamped so `bloodstream update` can tell which release it is.
+        perl -pi -e 's/^(pub const VERSION: str = ").*"/${1}$ENV{VERSION}"/' update.blood
+        blood build bloodstream.main --release -o bloodstream
+        ./bloodstream --version | grep -F "$VERSION"
+    - name: Package
+      shell: bash
+      env:
+        TARGET: ${{ inputs.target }}
+      run: |
+        mkdir dist
+        tar -czf "dist/bloodstream-$TARGET.tar.gz" bloodstream README.md

@@ -1,6 +1,6 @@
 namespace bloodstream
 
-/// Release builds replace this with their tag, less the `v`. See `.github/workflows/release.yml`.
+/// Release builds replace this with their tag, less the `v`. See `.github/actions/build`.
 pub const VERSION: str = "0.1.0";
 
 /// Replaces the binary `$1`, at version `$2`, with the latest release. The download is unpacked
@@ -20,16 +20,19 @@ for tool in curl tar; do
   command -v \"$$tool\" >/dev/null 2>&1 || fail \"update needs $$tool\"
 done
 
-url=$$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' \"$$repo/releases/latest\") || fail 'could not reach GitHub'
-tag=$${url##*/}
-case \"$$tag\" in v0.1.*) ;; *) fail \"unexpected release $$tag; update by hand from $$repo/releases\" ;; esac
+file=bloodstream-$$target.tar.gz
+# The Mac build joins a release after the Linux ones, so this takes the newest release that has a
+# build for this computer.
+releases=$$(curl -fsSL --connect-timeout 15 \"https://api.github.com/repos/rossvz/bloodstream/releases?per_page=50\") || fail 'could not reach GitHub'
+number=$$(printf '%s\\n' \"$$releases\" | sed -n \"s|.*/releases/download/v0\\.1\\.\\([0-9][0-9]*\\)/$$file\\\".*|\\1|p\" | sort -n | tail -n 1)
+[ -n \"$$number\" ] || fail \"found no release for $$target; update by hand from $$repo/releases\"
+tag=v0.1.$$number
 if [ \"$${tag##*.}\" -le \"$${current##*.}\" ]; then
   echo \"Already up to date ($$current).\"
   exit 0
 fi
 
 echo \"Updating to $${tag#v}...\"
-file=bloodstream-$$target.tar.gz
 tmp=$$(mktemp -d \"$${self%/*}/.bloodstream-update.XXXXXX\") || fail \"cannot write to $${self%/*}\"
 trap 'rm -f \"$$tmp/$$file\" \"$$tmp/SHA256SUMS.txt\" \"$$tmp/bloodstream\"; rmdir \"$$tmp\"' EXIT
 trap 'exit 1' HUP INT TERM
