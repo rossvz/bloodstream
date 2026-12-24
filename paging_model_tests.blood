@@ -101,6 +101,17 @@ impl verify.Named<PagingStep> for PagingModel {
     }
 }
 
+@derive(Copy, Eq, Hash)
+priv enum PagingFact { Loading, Settled }
+
+impl verify.Temporal<PagingState, PagingStep, PagingFact, PagingFact> for PagingModel {
+    fn holds(_m: Self, p: PagingFact, s: PagingState) -> bool { if p is .Loading { s.loading } else { !s.loading } }
+
+    fn properties(_m: Self, mut props: Vec<verify.Property<PagingFact>>, mut _fair: Vec<verify.Fairness<PagingFact>>) {
+        props.push(verify.Property.LeadsTo { trigger: PagingFact.Loading, response: PagingFact.Settled })
+    }
+}
+
 /// The real interface, driven by the model's steps.
 priv struct RealPaging { app: App, waiting: Vec<Load> }
 
@@ -152,6 +163,8 @@ impl verify.Sut<PagingState, PagingStep> for RealPaging {
 test "paging holds whatever order replies arrive in, and the interface follows the model" {
     let spec = verify.spec<PagingModel, PagingState, PagingStep>(PagingModel { careless: false })
     let space = spec.explore(.{ name: "paging" })
+    // However the user keeps scrolling and reloading, "Loading" always ends.
+    spec.liveness(space, .{ name: "paging" })
     let real = fresh_paging()
     spec.conform(space, mut real, .{ name: "paging" })
 }

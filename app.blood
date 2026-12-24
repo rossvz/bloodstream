@@ -294,8 +294,8 @@ priv fn toggle_play(mut app: App) {
     }
 }
 
-/// The URI list to play: the selected track and the tracks after it.
-priv fn uris_from(app: App, start: u64) -> Vec<str> {
+/// The URI list to play: the selected track and the tracks after it. Spotify takes 100 at most.
+priv fn uris_from(app: App, start: u64) -> Vec<str> ensures { uris => uris.len() <= 100 } {
     let out: Vec<str> = []
     for i in start..app.page.items.len() {
         if out.len() >= 100 { break }
@@ -376,26 +376,6 @@ priv fn pop_char(mut s: str) {
     s = s[0..at].clone()
 }
 
-pub fn push_scalar(mut s: str, code: u32) {
-    let b = std.bytes.Bytes.new()
-    if code < 128 {
-        b.push_byte(code.to_u8())
-    } else if code < 2048 {
-        b.push_byte((192 | (code >> 6)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    } else if code < 65536 {
-        b.push_byte((224 | (code >> 12)).to_u8())
-        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    } else {
-        b.push_byte((240 | (code >> 18)).to_u8())
-        b.push_byte((128 | ((code >> 12) & 63)).to_u8())
-        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    }
-    s.push(b.to_str() ?? "")
-}
-
 /// A character the user typed, not a named key such as an arrow.
 priv fn printable(code: u32) -> bool {
     code >= 32 && code != 127 && !(code >= 57344 && code <= 63743) && code <= 1114111
@@ -408,7 +388,7 @@ priv fn edit_text(mut text: str, code: u32, ctrl: bool) -> bool {
         text = ""
     } else if !ctrl && printable(code) {
         if text.len() >= 120 { return false }
-        push_scalar(mut text, code)
+        std.text.push_scalar(mut text, code)
     } else {
         return false
     }
