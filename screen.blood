@@ -478,7 +478,7 @@ priv const HELP_LEFT: [(str, str); 13] = [
     ("Enter", "Open or play"),
     ("Esc", "Back"),
     ("↑ ↓", "Move"),
-    ("← →", "Views, list"),
+    ("←", "Back, then views"),
     ("g G", "Top, bottom"),
     ("Tab", "Next view"),
     ("1 to 9", "Go to a view"),

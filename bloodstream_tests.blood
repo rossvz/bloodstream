@@ -309,6 +309,19 @@ test "left and right move between the views and the list" {
     assert !app.nav && app.tab == 3 && app.page.selected == 1
 }
 
+test "left goes back a level before it reaches the views" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "playlists", [Item { kind: .Playlist, id: "a", name: "A" }, Item { kind: .Playlist, id: "b", name: "B" }])
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.back.len() == 1
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    assert app.back.is_empty() && !app.nav && app.page.key == "playlists" && app.page.selected == 1
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    assert app.nav
+}
+
 test "only shift and an arrow seeks" {
     let app = App.new()
     go_tab(mut app, 3)

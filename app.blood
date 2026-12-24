@@ -454,6 +454,8 @@ pub fn key(mut app: App, code: u32, mods: u8) -> bool {
 
     if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
         if (mods & terminal.MOD_SHIFT) != 0 { seek_by(mut app, code == terminal.KEY_RIGHT); return true }
+        // Out of an opened list first, then to the views.
+        if !app.nav && app.mode == .Browse && code == terminal.KEY_LEFT && !app.back.is_empty() { go_back(mut app); return true }
         // An empty search field has no text to move in.
         let free = app.mode == .Browse || (app.mode == .Search && app.query.is_empty())
         if !app.nav && free && code == terminal.KEY_LEFT { app.mode = .Browse; app.nav = true; return true }
