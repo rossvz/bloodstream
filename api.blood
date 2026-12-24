@@ -4,6 +4,10 @@ namespace bloodstream
 pub struct Session {
     cfg: Config,
     tokens: Tokens,
+    /// What this computer may be called in Spotify's device list.
+    names: Vec<str> = [],
+    /// Id of the device to play on, once found or picked.
+    target: str = "",
 }
 
 pub struct ApiError { status: u16, message: str }

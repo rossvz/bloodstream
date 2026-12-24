@@ -47,38 +47,42 @@ priv fn enc_value(s: str) -> str {
     out
 }
 
-/// The first device that can be controlled.
-priv fn any_device(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
-    let v = get_json(session, "/me/player/devices")?
-    let found: Vec<Item> = []
-    parse_devices(v, mut found)
-    for d in found {
-        if !d.id.is_empty() { return .Some(d.clone()) }
-    }
-    .None
-}
-
-/// Starts playback; with no active device, wakes the first available one.
-priv fn play(session: std.sync.Mutex<Session>, body: str) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
-    try {
-        let _ = call(session, .Put, "/me/player/play", body)?
-    } catch {
-        ApiError { status, message } => {
-            if status != 404 { fail ApiError { status, message: message.clone() } }
-            let .Some(d) = any_device(session)? else {
-                fail ApiError { status: 404, message: "No Spotify device found. Open Spotify on a phone or computer." }
-            }
-            let _ = call(session, .Put, "/me/player/play?device_id=${enc_value(d.id)}", body)?
+/// Starts playback on this computer, or on the device picked in this session.
+priv fn play(session: std.sync.Mutex<Session>, body: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    let known: str = session.with({ mut s => s.target.clone() })
+    if !known.is_empty() {
+        try {
+            let _ = call(session, .Put, "/me/player/play?device_id=${enc_value(known)}", body)?
+            return
+        } catch {
+            // 404: the device has gone away since.
+            ApiError { status, message } => if status != 404 { fail ApiError { status, message: message.clone() } }
         }
     }
+    let d = need_player(session)?
+    let _ = call(session, .Put, "/me/player/play?device_id=${enc_value(d.id)}", body)?
 }
 
-pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+/// Resumes playback, moving it over when another device was playing last.
+priv fn resume(session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    let d = need_player(session)?
+    if d.info.is_empty() {
+        let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(d.id)}], \"play\": true}")?
+    } else {
+        let _ = call(session, .Put, "/me/player/play", "")?
+    }
+}
+
+pub fn starts_playback(command: Command) -> bool {
+    command is .PlayContext { .. } || command is .PlayUris { .. } || command is .Resume
+}
+
+pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
     let note = ""
     match command {
         .Refresh => (),
         .PlayContext { .. } | .PlayUris { .. } => play(session, play_body(command))?,
-        .Resume => play(session, "")?,
+        .Resume => resume(session)?,
         .Pause => { let _ = call(session, .Put, "/me/player/pause", "")? }
         .Next => { let _ = call(session, .Post, "/me/player/next", "")? }
         .Previous => { let _ = call(session, .Post, "/me/player/previous", "")? }
@@ -100,6 +104,7 @@ pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str n
         }
         .Transfer { device_id, name } => {
             let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(device_id)}]}")?
+            session.with({ mut s => s.target = device_id.clone() })
             note = "Playing on $name"
         }
     }
@@ -125,12 +130,21 @@ pub fn load_worker(jobs: std.sync.Channel<Load>, out: std.sync.Channel<Msg>, wak
     }
 }
 
+/// True when nothing has been played yet and Spotify does not list a player here.
+pub fn player_missing(session: std.sync.Mutex<Session>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let known: bool = session.with({ mut s => !s.target.is_empty() })
+    !known && find_player(session)?.is_none()
+}
+
 /// Runs player commands one at a time, so they reach Spotify in order.
-pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, terminal.TermWakeSys } {
+pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, terminal.TermWakeSys } {
     while true {
         let .Some(command) = (try jobs.recv()).ok() else { break }
         let refresh_only = command is .Refresh
         try {
+            if starts_playback(command) && player_missing(session)? {
+                deliver(out, waker, Msg.Toast { text: "Opening Spotify on this computer..." })
+            }
             let note = send_command(session, command)?
             if !note.is_empty() { deliver(out, waker, Msg.Toast { text: move note }) }
             // Give Spotify a moment to apply a change before reading the state back.

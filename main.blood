@@ -42,7 +42,7 @@ priv fn list(session: std.sync.Mutex<Session>, key: str) needs { http.Client, st
     print_items(items)
 }
 
-priv fn one_shot(session: std.sync.Mutex<Session>, verb: str, rest: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { ApiError } {
+priv fn one_shot(session: std.sync.Mutex<Session>, verb: str, rest: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { ApiError } {
     if verb == "search" {
         list(session, "search:all:$rest")?
     } else if verb == "devices" {
@@ -60,6 +60,7 @@ priv fn one_shot(session: std.sync.Mutex<Session>, verb: str, rest: str) needs {
             else if verb == "pause" { .Pause }
             else if verb == "next" { .Next }
             else { .Previous }
+        if starts_playback(command) && player_missing(session)? { std.sys.Stdio.eprintln("Opening Spotify on this computer...") }
         let _ = send_command(session, command)?
     }
 }
@@ -91,7 +92,8 @@ priv fn run(args: Vec<str>) -> u8 needs { http.Client, std.sys.Clock, std.sys.En
         std.sys.Stdio.eprintln("Not logged in. Run `bloodstream login` first.")
         return 1
     }
-    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(Session { cfg: move cfg, tokens: move tokens })
+    let names = local_names(cfg)
+    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(Session { cfg: move cfg, tokens: move tokens, names: move names })
     defer close_session(move session)
     if verb.is_empty() {
         return run_tui(session)
