@@ -25,6 +25,8 @@ pub struct Page {
     /// Offset of the next page to fetch, or 0 when the list is complete.
     next: u64 = 0,
     loading: bool = true,
+    /// The rows are left over from an earlier search, shown until the new ones arrive.
+    stale: bool = false,
     /// Album or playlist URI, so playback continues through it.
     context: str = "",
     error: str = "",
@@ -46,6 +48,10 @@ pub struct Playing {
     volume: u64 = 0,
 }
 
+/// A volume. Building one from a number over 100 stops the program instead of reaching Spotify.
+@derive(Show)
+pub type Percent = u64 where self <= 100
+
 /// A player command, run in order by the control worker.
 pub enum Command {
     Refresh,
@@ -58,7 +64,7 @@ pub enum Command {
     Next,
     Previous,
     Seek { ms: u64 },
-    Volume { percent: u64 },
+    Volume { percent: Percent },
     Shuffle { on: bool },
     Repeat { mode: str },
     Queue { uri: str, name: str },

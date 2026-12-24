@@ -126,6 +126,13 @@ blood test
 blood check && blood lint
 ```
 
+`fuzz_tests.blood` plays random sessions, `paging_model_tests.blood` checks list loading for every order replies can arrive in, and `service_tests.blood` runs against a scripted Spotify and a disk that loses power. To search more random sessions than the usual run, and to time the list code:
+
+```sh
+blood test --release --seeds 200 'bloodstream.random session: lists stay whole and finish loading'
+blood bench
+```
+
 End to end without a Spotify account, against the fake server:
 
 ```sh

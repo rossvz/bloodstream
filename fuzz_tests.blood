@@ -1,0 +1,160 @@
+namespace bloodstream
+
+// Property tests: big sessions with the real interface against an imaginary Spotify.
+// `blood test -k "big session"` runs them; `blood test --fuzz 60s -k "random session"` keeps looking.
+
+/// Something the user, the clock or a worker does.
+@derive(std.Draw, Show)
+priv enum Step {
+    Press,
+    ShiftArrow { right: bool },
+    Wheel { down: bool },
+    Click { what: u8, at: u8 },
+    /// A worker answers one of the outstanding requests, not always the oldest.
+    Answer { which: u8 },
+    /// The request fails instead.
+    Refuse { which: u8 },
+    Wait { ms: u16 },
+    Paste { text: str },
+    /// Draws the screen, which also scrolls the list and picks the sidebar or the line of views.
+    Draw { width: u8, height: u8 },
+}
+
+/// The keys bloodstream knows, plus a few it does not.
+priv fn pick_key(mut t: std.Tape) -> u32 {
+    let plain = "jkgGhPalLRnpsr+-tf/q? ab12345678"
+    let n = t.pick(plain.len() + 12)
+    if n < plain.len() { return plain.byte(n).to_u32() }
+    let named: [u32; 12] = [
+        terminal.KEY_ENTER, terminal.KEY_ESCAPE, terminal.KEY_BACKSPACE, terminal.KEY_TAB, terminal.KEY_UP, terminal.KEY_DOWN,
+        terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_HOME, terminal.KEY_END,
+    ]
+    named[n - plain.len()]
+}
+
+/// How many rows the imaginary Spotify has for a list. Some lists are empty.
+priv fn list_size(key: str) -> u64 {
+    if key == "search:" { return 0 }
+    // Spotify sends these whole.
+    let most: u64 = if volatile_key(key) { 50 } else { 131 }
+    std.hash.fnv1a(key) % most
+}
+
+/// The row at `i` of a list. Its id says where it belongs, so misplaced rows can be told apart.
+priv fn list_row(key: str, i: u64) -> Item {
+    let kinds: [Kind; 5] = [.Track, .Playlist, .Album, .Artist, .Episode]
+    let kind = if key == "devices" { Kind.Device } else { kinds[(i + key.len()) % 5] }
+    Item { kind, id: "$i", uri: "$key#$i", name: "Row $i", duration_ms: 1000 }
+}
+
+/// What a loader worker would send back.
+priv fn answer(job: Load) -> Msg { answer_sized(job, list_size(job.key)) }
+
+priv fn answer_sized(job: Load, size: u64) -> Msg {
+    let rows: Vec<Item> = []
+    let end = std.num.min(job.offset + 50, size)
+    for i in job.offset..end { rows.push(list_row(job.key, i)) }
+    Msg.Loaded { key: job.key.clone(), offset: job.offset, next: if end < size { end } else { 0 }, items: move rows }
+}
+
+/// Takes one outstanding request.
+priv fn take(mut waiting: Vec<Load>, which: u64) -> Option<Load> {
+    if waiting.is_empty() { return .None }
+    (try waiting.remove(which % waiting.len())).ok()
+}
+
+/// Every row belongs to this list and none is missing or repeated.
+priv fn rows_in_place(page: Page) -> bool {
+    for i in 0..page.items.len() {
+        if page.items[i].uri != "${page.key}#$i" { return false }
+    }
+    true
+}
+
+/// Why the page on screen is wrong, or "" when it is right.
+priv fn page_problem(app: App) -> str {
+    // A new search keeps the old rows until its own arrive.
+    if app.page.loading && app.page.stale { return "" }
+    if !rows_in_place(app.page) { return "${app.page.key} has rows missing, repeated or from another list" }
+    let rows = visible(app).len()
+    if rows > 0 && app.page.selected >= rows { return "row ${app.page.selected} of $rows is selected" }
+    ""
+}
+
+/// Plays `steps` random steps and returns the first problem.
+priv fn session(mut t: std.Tape, steps: u64) -> str {
+    let app = App.new()
+    app.now = 1
+    go_tab(mut app, 1)
+    let waiting: Vec<Load> = []
+    for _ in 0..t.uint_span(1, steps) {
+        let step = t.draw<Step>()
+        t.show("step", step)
+        match step {
+            .Press => {
+                let code = pick_key(mut t)
+                t.show("press", code)
+                let _ = key(mut app, code, 0u8)
+            }
+            .ShiftArrow { right } => { let _ = key(mut app, if right { terminal.KEY_RIGHT } else { terminal.KEY_LEFT }, terminal.MOD_SHIFT) }
+            .Wheel { down } => wheel(mut app, down),
+            .Click { what, at } => {
+                let i = at.to_u64()
+                let rows = visible(app).len()
+                let target: Target = match what % 6 {
+                    0 => Target.Tab { at: i % 8 },
+                    1 => Target.SearchFilter { at: i % 5 },
+                    2 => if rows > 0 { Target.Row { at: i % rows } } else { Target.Outside },
+                    3 => Target.Back,
+                    4 => Target.PlayPause,
+                    _ => Target.SearchBox,
+                }
+                let _ = receive(mut app, Msg.Click { target })
+            }
+            .Answer { which } => {
+                if take(mut waiting, which.to_u64()) is .Some(job) {
+                    t.show("answer", "${job.key}+${job.offset}")
+                    let _ = receive(mut app, answer(job))
+                }
+            }
+            .Refuse { which } => {
+                if take(mut waiting, which.to_u64()) is .Some(job) {
+                    t.show("refuse", "${job.key}+${job.offset}")
+                    let _ = receive(mut app, Msg.Failed { key: job.key.clone(), message: "no" })
+                }
+            }
+            .Wait { ms } => {
+                app.now += ms.to_u64() * 1_000_000
+                let _ = receive(mut app, .Tick)
+            }
+            .Paste { text } => paste(mut app, text),
+            .Draw { width, height } => {
+                let screen = tui.TestApp.new<Msg>(width.to_u16() + 1, (height % 60).to_u16() + 1)
+                screen.draw { mut v => draw(mut app, mut v) }
+                let last = app.page.top + app.height
+                if app.page.selected < app.page.top || app.page.selected >= last { return "row ${app.page.selected} is off screen" }
+            }
+        }
+        waiting.append_move(std.mem.take(mut app.loads))
+        let problem = page_problem(app)
+        if !problem.is_empty() { return problem }
+    }
+    // Once everything is answered, nothing may still claim to be loading.
+    app.now += 1_000_000_000
+    let _ = receive(mut app, .Tick)
+    waiting.append_move(std.mem.take(mut app.loads))
+    while take(mut waiting, 0) is .Some(job) {
+        let _ = receive(mut app, answer(job))
+        waiting.append_move(std.mem.take(mut app.loads))
+    }
+    if app.page.loading { return "${app.page.key} loads forever" }
+    page_problem(app)
+}
+
+test "random session: lists stay whole and finish loading" (seed: u64) {
+    verify.property(name: "session", seed: seed + 1, trials: 300, shrink_replays: 2000) { mut t =>
+        let problem = session(mut t, 60)
+        t.show("problem", problem)
+        problem.is_empty()
+    }
+}

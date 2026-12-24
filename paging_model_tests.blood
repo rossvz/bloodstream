@@ -1,0 +1,163 @@
+namespace bloodstream
+
+// A model of one list and its outstanding requests, checked in every order the replies can take,
+// then compared with the real interface step by step.
+
+/// The imaginary list has three pages: 50, 50 and 31 rows.
+priv const PAGES: u8 = 3u8;
+priv const LONG_LIST: u64 = 131u64;
+
+@derive(Copy, Eq, Hash)
+priv struct PagingState {
+    /// Pages on screen.
+    shown: u8 = 0,
+    /// The page that comes after them, or 0 when there is none to fetch.
+    next: u8 = 0,
+    loading: bool = false,
+    /// Every row on screen is where it belongs.
+    whole: bool = true,
+    /// How many requests for each page are unanswered.
+    out0: u8 = 0,
+    out1: u8 = 0,
+    out2: u8 = 0,
+}
+
+@derive(Copy, Eq, Hash)
+priv enum PagingStep { Reload, More, Answer(u8), Refuse(u8) }
+
+/// With `careless`, it takes replies as they come, the way bloodstream first did.
+@derive(Copy)
+priv struct PagingModel { careless: bool }
+
+priv fn waiting_for(s: PagingState, page: u8) -> u8 {
+    if page == 0 { s.out0 } else if page == 1 { s.out1 } else { s.out2 }
+}
+
+priv fn with_waiting(s: PagingState, page: u8, n: u8) -> PagingState {
+    if page == 0 { PagingState { out0: n, ..s } } else if page == 1 { PagingState { out1: n, ..s } } else { PagingState { out2: n, ..s } }
+}
+
+impl verify.Model<PagingState, PagingStep> for PagingModel {
+    fn init(_m: Self, mut out: Vec<PagingState>) { out.push(PagingState {}) }
+
+    fn actions(_m: Self, s: PagingState, mut out: Vec<PagingStep>) {
+        // Four requests at once are enough for every kind of overtaking, and keep the walk finite.
+        if s.out0 + s.out1 + s.out2 < 4 {
+            out.push(.Reload)
+            if s.next != 0 && !s.loading { out.push(.More) }
+        }
+        for page in 0..PAGES {
+            if waiting_for(s, page) > 0 {
+                out.push(PagingStep.Answer(page))
+                out.push(PagingStep.Refuse(page))
+            }
+        }
+    }
+
+    fn step(m: Self, s: PagingState, a: PagingStep) -> Option<PagingState> {
+        match a {
+            .Reload => .Some(PagingState { loading: true, next: if m.careless { s.next } else { 0 }, out0: s.out0 + 1, ..s }),
+            .More => {
+                if s.next == 0 || s.loading { return .None }
+                let asked = with_waiting(s, s.next, waiting_for(s, s.next) + 1)
+                .Some(PagingState { loading: true, ..asked })
+            }
+            .Answer(page) => {
+                if waiting_for(s, page) == 0 { return .None }
+                let left = with_waiting(s, page, waiting_for(s, page) - 1)
+                if !m.careless && page != 0 && page != s.next { return .Some(left) }
+                .Some(PagingState {
+                    shown: if page == 0 { 1 } else { s.shown + 1 },
+                    whole: page == 0 || (s.whole && page == s.shown),
+                    next: if page + 1 < PAGES { page + 1 } else { 0 },
+                    loading: false,
+                    ..left
+                })
+            }
+            .Refuse(page) => {
+                if waiting_for(s, page) == 0 { return .None }
+                let left = with_waiting(s, page, waiting_for(s, page) - 1)
+                .Some(PagingState { loading: false, next: 0, ..left })
+            }
+        }
+    }
+
+    fn check(_m: Self, s: PagingState, mut broken: Vec<verify.FailureId>) {
+        if !s.whole { broken.push(verify.FailureId.invariant("list", verify.FailureKind.Custom("rows missing or repeated"))) }
+        // Otherwise the list says "Loading" forever.
+        let coming = s.out0 > 0 || (s.next != 0 && waiting_for(s, s.next) > 0)
+        if s.loading && !coming { broken.push(verify.FailureId.invariant("list", verify.FailureKind.Custom("nothing left to wait for"))) }
+    }
+}
+
+impl verify.Named<PagingStep> for PagingModel {
+    fn action_name(_m: Self, a: PagingStep) -> str {
+        match a {
+            .Reload => "reload",
+            .More => "scroll to the end",
+            .Answer(page) => "page $page arrives",
+            .Refuse(page) => "page $page fails",
+        }
+    }
+}
+
+/// The real interface, driven by the model's steps.
+priv struct RealPaging { app: App, waiting: Vec<Load> }
+
+priv fn fresh_paging() -> RealPaging {
+    let app = App.new()
+    app.page = Page { key: "liked", title: "Liked songs", loading: false }
+    // One row on screen and the cursor at the top, so only `More` asks for more.
+    app.height = 1
+    RealPaging { app: move app, waiting: [] }
+}
+
+impl verify.Sut<PagingState, PagingStep> for RealPaging {
+    fn reset(mut sut: Self) { sut = fresh_paging() }
+
+    fn apply(mut sut: Self, a: PagingStep) fails { verify.Refused } {
+        match a {
+            .Reload => { let _ = key(mut sut.app, 'R', 0u8) }
+            .More => { let _ = key(mut sut.app, 'G', 0u8) }
+            .Answer(page) | .Refuse(page) => {
+                let found: Option<u64> = .None
+                for i in 0..sut.waiting.len() {
+                    if sut.waiting[i].offset == page.to_u64() * 50 { found = .Some(i) }
+                }
+                let .Some(at) = found else { fail verify.Refused {} }
+                let .Some(job) = take(mut sut.waiting, at) else { fail verify.Refused {} }
+                let msg = if a is .Answer(_) { answer_sized(job, LONG_LIST) } else { Msg.Failed { key: job.key.clone(), message: "no" } }
+                let _ = receive(mut sut.app, move msg)
+            }
+        }
+        sut.app.page.selected = 0
+        sut.waiting.append_move(std.mem.take(mut sut.app.loads))
+    }
+
+    fn observe(sut: Self) -> PagingState {
+        let s = PagingState {
+            shown: ((sut.app.page.items.len() + 49) / 50).to_u8(),
+            next: (sut.app.page.next / 50).to_u8(),
+            loading: sut.app.page.loading,
+            whole: rows_in_place(sut.app.page),
+        }
+        for job in sut.waiting {
+            let page = (job.offset / 50).to_u8()
+            s = with_waiting(s, page, waiting_for(s, page) + 1)
+        }
+        s
+    }
+}
+
+test "paging holds whatever order replies arrive in, and the interface follows the model" {
+    let spec = verify.spec<PagingModel, PagingState, PagingStep>(PagingModel { careless: false })
+    let space = spec.explore(.{ name: "paging" })
+    let real = fresh_paging()
+    spec.conform(space, mut real, .{ name: "paging" })
+}
+
+test "taking replies as they come would lose rows" {
+    let careless = verify.spec<PagingModel, PagingState, PagingStep>(PagingModel { careless: true })
+    let found = careless.try_explore(.{ name: "paging" })
+    verify.breaks("careless", found.verdict, op: .Some("list"), kind: .None).assert_caught()
+}
