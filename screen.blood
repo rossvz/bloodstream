@@ -152,7 +152,7 @@ priv fn draw_cover(mut app: App, mut v: tui.View<Msg>, p: Palette, rows: u64) {
                     for col in 0..cols {
                         let cell = cover_cell(app.cover, mode, col, row, cols, rows)
                         let s = ""
-                        push_scalar(mut s, cell.scalar)
+                        std.text.push_scalar(mut s, cell.scalar)
                         v.span(s, .{ foreground: cell.ink, background: cell.ground })
                     }
                 }
