@@ -56,3 +56,16 @@ jobs:
           gh release upload "$TAG" SHA256SUMS.txt --clobber
           gh release upload "$TAG" bloodstream-macos-arm64.tar.gz
           gh release edit "$TAG" --latest
+
+  # GitHub cancels a job that has waited 15 minutes for a runner, without cancelling the run.
+  requeue:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'cancelled' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    steps:
+      - name: Rejoin the queue for a Mac
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run macos.yml --repo "$GITHUB_REPOSITORY" --ref main
