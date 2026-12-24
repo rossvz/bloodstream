@@ -6,9 +6,9 @@ namespace bloodstream
 /// Name, description and list key (see `route`). A line without a key is a heading.
 priv const DISCOVER: [(str, str, str); 17] = [
     ("Fresh", "", ""),
-    ("New releases", "Albums from the last two weeks", "search:album:tag:new"),
+    ("New releases", "Last two weeks", "search:album:tag:new"),
     ("Trending playlists", "Made by listeners", "search:playlist:trending"),
-    ("Your top artists", "The last four weeks", "topartists"),
+    ("Your top artists", "Last four weeks", "topartists"),
     ("Genres", "", ""),
     ("Ambient", "", "search:playlist:ambient"),
     ("Classical", "", "search:playlist:classical"),
