@@ -20,7 +20,7 @@ pub struct Theme {
 }
 
 /// The first theme is the default.
-pub const THEMES: [Theme; 6] = [
+pub const THEMES: [Theme; 11] = [
     // Catppuccin Mocha: https://catppuccin.com/palette
     Theme { name: "Catppuccin", base: 0x1e1e2e, panel: 0x181825, surface: 0x313244, line: 0x45475a, text: 0xcdd6f4, subtext: 0xa6adc8, muted: 0x7f849c, accent: 0xcba6f7, error: 0xf38ba8 },
     // Everforest dark, medium contrast: https://github.com/sainnhe/everforest
@@ -34,6 +34,20 @@ pub const THEMES: [Theme; 6] = [
     Theme { name: "Nord", base: 0x2e3440, panel: 0x3b4252, surface: 0x434c5e, line: 0x4c566a, text: 0xeceff4, subtext: 0xbec5d1, muted: 0x929aaa, accent: 0x88c0d0, error: 0xd08770 },
     // The green on black bloodstream started with.
     Theme { name: "Original", base: 0x0f1216, panel: 0x0a0c0f, surface: 0x1f2925, line: 0x35403b, text: 0xdee2e7, subtext: 0xa0a6a3, muted: 0x7a817d, accent: 0x1ed760, error: 0xf07864 },
+
+    // Light themes. The greys some palettes use for comments are too faint for artist names and
+    // times, so subtext and muted can be blends with the text color.
+
+    // Rosé Pine Dawn: https://rosepinetheme.com/palette
+    Theme { name: "Rosé Pine Dawn", base: 0xfaf4ed, panel: 0xf2e9e1, surface: 0xdfdad9, line: 0xcecacd, text: 0x464261, subtext: 0x6b6680, muted: 0x77738a, accent: 0x286983, error: 0xb4637a },
+    // Catppuccin Latte: https://catppuccin.com/palette
+    Theme { name: "Catppuccin Latte", base: 0xeff1f5, panel: 0xe6e9ef, surface: 0xccd0da, line: 0xbcc0cc, text: 0x4c4f69, subtext: 0x5c5f77, muted: 0x6c6f85, accent: 0x8839ef, error: 0xd20f39 },
+    // Tokyo Night Light: https://github.com/tokyo-night/tokyo-night-vscode-theme
+    Theme { name: "Tokyo Night Light", base: 0xe6e7ed, panel: 0xd6d8df, surface: 0xc6c8d2, line: 0xb4b6c2, text: 0x343b58, subtext: 0x4e5579, muted: 0x606269, accent: 0x2959aa, error: 0x8c4351 },
+    // Everforest light, medium contrast: https://github.com/sainnhe/everforest
+    Theme { name: "Everforest Light", base: 0xfdf6e3, panel: 0xefebd4, surface: 0xe0dcc7, line: 0xbdc3af, text: 0x4f5b62, subtext: 0x63716f, muted: 0x708078, accent: 0x6f8000, error: 0xd9403d },
+    // Black on white, with no color but the error's.
+    Theme { name: "Black on White", base: 0xffffff, panel: 0xf6f6f6, surface: 0xe6e6e6, line: 0xd0d0d0, text: 0x111111, subtext: 0x555555, muted: 0x767676, accent: 0x000000, error: 0xb3261e },
 ];
 
 /// The index of the theme called `name`, or the default for an unknown one.

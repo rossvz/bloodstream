@@ -100,7 +100,7 @@ The cover of the current song sits in the bottom left corner. Kitty and Ghostty 
 
 ### Themes
 
-`t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. Each is one entry in `theme.blood`.
+`t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The dark themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. The light ones are Rosé Pine Dawn, Catppuccin Latte, Tokyo Night Light, Everforest Light and Black on White. Each is one entry in `theme.blood`.
 
 ![The six themes: Catppuccin, Everforest, Gruvbox, Tokyo Night, Nord and Original](docs/themes.png)
 
