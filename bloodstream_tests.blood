@@ -294,3 +294,36 @@ test "leaving the search field selects the first result" {
     let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
     assert app.page.selected == 1
 }
+
+test "left and right move between the views and the list" {
+    let app = App.new()
+    go_tab(mut app, 1)
+    loaded(mut app, "playlists", songs(3))
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    let _ = key(mut app, terminal.KEY_DOWN, 0u8)
+    assert app.nav && app.tab == 2
+    loaded(mut app, "liked", songs(3))
+    let _ = key(mut app, terminal.KEY_RIGHT, 0u8)
+    let _ = key(mut app, terminal.KEY_DOWN, 0u8)
+    assert !app.nav && app.tab == 2 && app.page.selected == 1
+}
+
+test "only shift and an arrow seeks" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    let _ = receive(mut app, Msg.Now { playing: Playing { active: true, progress_ms: 30_000, duration_ms: 60_000 } })
+    let _ = key(mut app, terminal.KEY_RIGHT, 0u8)
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    assert app.commands.len() == 0
+    let _ = key(mut app, terminal.KEY_RIGHT, terminal.MOD_SHIFT)
+    assert app.commands[0] is .Seek { ms } && ms == 40_000
+}
+
+test "entering search from the views focuses its field" {
+    let app = App.new()
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    let _ = key(mut app, terminal.KEY_RIGHT, 0u8)
+    assert app.mode == .Search
+    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
+    assert app.nav && app.mode == .Browse
+}

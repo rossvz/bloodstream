@@ -73,12 +73,13 @@ priv fn blank(mut v: tui.View<Msg>, rows: u16) {
 
 priv fn nav_item(app: App, mut v: tui.View<Msg>, p: Palette, at: u64) {
     let on = app.tab == at
+    let focused = on && app.nav
     v.row_keyed("nav$at", tui.Box {
         width: .Fill,
-        padding: .x(2u8),
-        background: if on { p.surface } else { p.panel },
+        background: if focused { p.surface } else { p.panel },
         hover_background: p.surface,
     }) { mut v =>
+        v.text(if focused { "▎" } else { "" }, .{ width: .Fixed(2u16), foreground: p.accent })
         v.text(TAB_NAMES[at], .{ width: .Fill, bold: on, foreground: if on { p.accent } else { p.subtext } })
     }
     v.on_click(press(Target.Tab { at }))
@@ -126,7 +127,7 @@ priv fn draw_tabs(app: App, mut v: tui.View<Msg>, p: Palette) {
             if used > room && at > app.tab { break }
             let on = app.tab == at
             v.row_keyed("nav$at") { mut v =>
-                v.text(TAB_NAMES[at], .{ bold: on, foreground: if on { p.accent } else { p.muted } })
+                v.text(TAB_NAMES[at], .{ bold: on, underline: on && app.nav, foreground: if on { p.accent } else { p.muted } })
             }
             v.on_click(press(Target.Tab { at }))
         }
@@ -212,7 +213,7 @@ priv fn draw_row(app: App, mut v: tui.View<Msg>, p: Palette, at: u64, i: u64, wi
         }
         return
     }
-    let selected = at == app.page.selected && app.mode != .Search
+    let selected = at == app.page.selected && app.mode != .Search && !app.nav
     let playing = app.playing.active && !app.page.items[i].uri.is_empty() && app.page.items[i].uri == app.playing.uri
     let active = playing || (kind == .Device && app.page.items[i].info == "active")
     let detail = if selected { p.subtext } else { p.muted }
@@ -415,13 +416,14 @@ priv fn draw_themes(app: App, mut v: tui.View<Msg>, p: Palette) {
 }
 
 /// Shortcuts by group. A line without a key is a heading.
-priv const HELP_LEFT: [(str, str); 12] = [
+priv const HELP_LEFT: [(str, str); 13] = [
     ("", "Getting around"),
     ("/", "Search"),
     ("f", "Filter this list"),
     ("Enter", "Open or play"),
     ("Esc", "Back"),
     ("↑ ↓", "Move"),
+    ("← →", "Views, list"),
     ("g G", "Top, bottom"),
     ("Tab", "Next view"),
     ("1 to 8", "Go to a view"),
@@ -433,7 +435,7 @@ priv const HELP_RIGHT: [(str, str); 12] = [
     ("", "Playback"),
     ("Space", "Play or pause"),
     ("n p", "Next, previous"),
-    ("← →", "Seek 10 seconds"),
+    ("Shift ← →", "Seek 10 seconds"),
     ("+ -", "Volume"),
     ("s", "Shuffle"),
     ("r", "Repeat"),
@@ -441,19 +443,19 @@ priv const HELP_RIGHT: [(str, str); 12] = [
     ("P", "Play all of it"),
     ("a", "Add to queue"),
     ("l", "Save to library"),
-    ("L", "Remove from library"),
+    ("L", "Unsave"),
 ];
 
-priv fn draw_shortcuts(mut v: tui.View<Msg>, p: Palette, rows: [(str, str); 12], split: bool) {
+priv fn draw_shortcuts(mut v: tui.View<Msg>, p: Palette, rows: [(str, str)], split: bool) {
     v.col(tui.Box { width: .Fill }) { mut v =>
-        for i in 0u64..12u64 {
+        for i in 0..rows.len() {
             let (keys, what) = rows[i]
             if keys.is_empty() {
                 if i > 0 && split { blank(mut v, 1) }
                 v.text(what, .{ bold: true, foreground: p.accent })
             } else {
                 v.row(tui.Box { width: .Fill }) { mut v =>
-                    v.text(keys, .{ width: .Fixed(8u16), foreground: p.text })
+                    v.text(keys, .{ width: .Fixed(11u16), foreground: p.text })
                     v.text(what, .{ width: .Fill, foreground: p.subtext })
                 }
             }
@@ -497,6 +499,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
     let f = frame(app, v.width().to_u64(), v.height().to_u64())
     let p = palette(app.theme)
     app.height = f.list
+    app.sidebar = f.sidebar
     v.col(tui.Box { width: .Fill, height: .Fill, background: p.base, clip: true }) { mut v =>
         v.row(tui.Box { width: .Fill, height: .Fill }) { mut v =>
             if f.sidebar { draw_sidebar(app, mut v, p, f) }

@@ -73,7 +73,8 @@ The interface opens on your playlists, with the other views in the sidebar. Pres
 | `P` | play the whole album, playlist or artist |
 | `f` / `R` | filter the list / reload |
 | `Space`, `n`, `p` | play or pause, next, previous |
-| `←` `→`, `+` `-` | seek 10 s, volume |
+| `←` `→` | move between the views and the list |
+| `Shift-←` `Shift-→`, `+` `-` | seek 10 s, volume |
 | `s`, `r` | shuffle, repeat |
 | `a`, `l`, `L` | queue, save to library, remove from library |
 | `t` | choose a theme |
