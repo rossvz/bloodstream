@@ -24,7 +24,7 @@ pub fn key_kind(key: str) -> str {
 /// The request path for a list key at `offset`.
 ///
 /// Keys: `search:<filter>:<query>`, `playlists`, `liked`, `albums`, `recent`, `top`,
-/// `queue`, `devices`, `album:<id>`, `playlist:<id>`, `artist:<id>`.
+/// `topartists`, `queue`, `devices`, `album:<id>`, `playlist:<id>`, `artist:<id>`.
 pub fn route(key: str, offset: u64) -> str {
     let kind = key_kind(key)
     let arg = key_arg(key)
@@ -44,6 +44,8 @@ pub fn route(key: str, offset: u64) -> str {
         "/me/player/recently-played?limit=$PAGE"
     } else if kind == "top" {
         "/me/top/tracks?limit=$PAGE&offset=$offset"
+    } else if kind == "topartists" {
+        "/me/top/artists?time_range=short_term&limit=$PAGE&offset=$offset"
     } else if kind == "queue" {
         "/me/player/queue"
     } else if kind == "devices" {

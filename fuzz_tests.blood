@@ -22,7 +22,7 @@ priv enum Step {
 
 /// The keys bloodstream knows, plus a few it does not.
 priv fn pick_key(mut t: std.Tape) -> u32 {
-    let plain = "jkgGhPalLRnpsr+-tf/q? ab12345678"
+    let plain = "jkgGhPalLRnpsr+-tf/q? ab123456789"
     let n = t.pick(plain.len() + 12)
     if n < plain.len() { return plain.byte(n).to_u32() }
     let named: [u32; 12] = [
@@ -34,7 +34,7 @@ priv fn pick_key(mut t: std.Tape) -> u32 {
 
 /// How many rows the imaginary Spotify has for a list. Some lists are empty.
 priv fn list_size(key: str) -> u64 {
-    if key == "search:" { return 0 }
+    if local_key(key) { return 0 }
     // Spotify sends these whole.
     let most: u64 = if volatile_key(key) { 50 } else { 131 }
     std.hash.fnv1a(key) % most
@@ -65,6 +65,7 @@ priv fn take(mut waiting: Vec<Load>, which: u64) -> Option<Load> {
 
 /// Every row belongs to this list and none is missing or repeated.
 priv fn rows_in_place(page: Page) -> bool {
+    if page.key == "discover" { return page.items.len() == discover_rows().len() }
     for i in 0..page.items.len() {
         if page.items[i].uri != "${page.key}#$i" { return false }
     }
@@ -85,7 +86,7 @@ priv fn page_problem(app: App) -> str {
 priv fn session(mut t: std.Tape, steps: u64) -> str {
     let app = App.new()
     app.now = 1
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     let waiting: Vec<Load> = []
     for _ in 0..t.uint_span(1, steps) {
         let step = t.draw<Step>()
@@ -102,7 +103,7 @@ priv fn session(mut t: std.Tape, steps: u64) -> str {
                 let i = at.to_u64()
                 let rows = visible(app).len()
                 let target: Target = match what % 6 {
-                    0 => Target.Tab { at: i % 8 },
+                    0 => Target.Tab { at: i % TABS },
                     1 => Target.SearchFilter { at: i % 5 },
                     2 => if rows > 0 { Target.Row { at: i % rows } } else { Target.Outside },
                     3 => Target.Back,
