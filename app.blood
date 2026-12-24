@@ -36,6 +36,15 @@ pub struct App {
     filter: str = "",
     playing: Playing = Playing {},
     playing_at: u64 = 0,
+    cover_mode: CoverMode = .None,
+    /// The last cover that arrived. The previous song's stays up until the next one is here.
+    cover: Cover = Cover {},
+    /// Counts covers, to tell their pictures apart in the terminal.
+    cover_id: u64 = 0,
+    /// The size in cells the cover is drawn at. Set on draw.
+    cover_cols: u64 = 0,
+    cover_rows: u64 = 0,
+    shown: Shown = Shown {},
     now: u64 = 0,
     next_poll: u64 = 0,
     shown_second: u64 = 0,
@@ -620,9 +629,19 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
         }
         .Now { playing } => {
             let changed = app.playing.uri != playing.uri
+            if app.cover_mode != .None && !playing.cover.is_empty() && playing.cover != app.playing.cover && playing.cover != app.cover.url {
+                app.loads.push(Load { key: "cover:${playing.cover}" })
+            }
             app.playing = playing.clone()
             app.playing_at = app.now
             if changed && app.page.key == "queue" && !app.page.loading { request(mut app) }
+        }
+        .Covered { cover } => {
+            // Skipping quickly can bring covers of songs already passed.
+            if cover.url == app.playing.cover {
+                app.cover = move cover
+                app.cover_id += 1
+            }
         }
         .Toast { text } => toast(mut app, text),
         .Click { target } => click(mut app, target),

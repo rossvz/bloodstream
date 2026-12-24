@@ -16,6 +16,18 @@ priv fn flush_theme(mut app: App, dir: str) needs { std.sys.Fs } {
     }
 }
 
+/// Sends the cover to the terminal when it or its size changed. Runs between frames, which are
+/// written whole, so the two never mix.
+priv fn flush_cover(mut app: App) needs { std.sys.Stdio } {
+    if app.cover_mode != .Picture || app.cover_cols == 0 || app.cover.rgb.is_empty() { return }
+    let now = Shown { id: app.cover_id, cols: app.cover_cols, rows: app.cover_rows }
+    if app.shown == now { return }
+    let out = if app.shown.id == 0 { "" } else { drop_picture(app.shown.id) }
+    out.push(send_picture(app.cover, app.cover_id, app.cover_cols, app.cover_rows))
+    std.sys.Stdio.write_out(out) ?? ()
+    app.shown = now
+}
+
 priv fn handle_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action {
     match ev {
         terminal.Event.Key { code, mods, kind, .. } => {
@@ -43,9 +55,11 @@ priv fn handle_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action {
 }
 
 /// Runs the interface until the user quits.
-pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let config = tui.RunConfig { title: "bloodstream" }
-    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let caps = terminal.caps_from_env()
+    let covers = cover_mode(caps, std.sys.Env.var("TERM") ?? "")
+    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, caps, config)
     let wake = terminal.WakeChannel.open()
     defer terminal.WakeChannel.close(move wake)
     let inbox = std.sync.Channel.new<Msg>(256)
@@ -60,6 +74,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
     app.now = std.sys.Clock.now()
     let dir = std.sync.Mutex.with(session) { s => s.cfg.dir.clone() }
     app.theme = load_theme(dir)
+    app.cover_mode = covers
     app.commands.push(.Claim)
     // Open on the playlists.
     go_tab(mut app, 1)
@@ -80,6 +95,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
                 let changed = receive(mut s, move msg)
                 flush_jobs(mut s, loads, commands)
                 flush_theme(mut s, dir)
+                flush_cover(mut s)
                 if changed { tui.Action.Redraw } else { tui.Action.None }
             },
             { mut s, ev, rx =>
@@ -87,6 +103,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
                 let action = handle_event(mut s, ev, rx)
                 flush_jobs(mut s, loads, commands)
                 flush_theme(mut s, dir)
+                flush_cover(mut s)
                 action
             },
         )
@@ -100,5 +117,6 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
         std.tasks.Task.cancel(move w4)
         std.tasks.Task.cancel(move w5)
     }
+    if app.shown.id != 0 { std.sys.Stdio.write_out(drop_picture(app.shown.id)) ?? () }
     if status == 0 { 0u8 } else { 1u8 }
 }

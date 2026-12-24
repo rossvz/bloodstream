@@ -1,6 +1,7 @@
 namespace bloodstream
 
 pub fn fetch(session: std.sync.Mutex<Session>, job: Load) -> Msg needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    if key_kind(job.key) == "cover" { return Msg.Covered { cover: fetch_cover(key_arg(job.key)) } }
     let path = route(job.key, job.offset)
     try {
         let v = get_json(session, path)?

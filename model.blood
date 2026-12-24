@@ -46,6 +46,8 @@ pub struct Playing {
     device: str = "",
     device_id: str = "",
     volume: u64 = 0,
+    /// Where the album cover is, or empty.
+    cover: str = "",
 }
 
 /// A volume. Building one from a number over 100 stops the program instead of reaching Spotify.
@@ -85,6 +87,7 @@ pub enum Msg {
     Loaded { key: str, offset: u64, next: u64, items: Vec<Item> },
     Failed { key: str, message: str },
     Now { playing: Playing },
+    Covered { cover: Cover },
     Toast { text: str },
     Click { target: Target },
 }
