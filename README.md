@@ -2,6 +2,8 @@
 
 Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood).
 
+![Liked songs, with the sidebar on the left and the player along the bottom](docs/liked.png)
+
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
 Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
@@ -90,9 +92,13 @@ The interface opens on your playlists, with the other views in the sidebar. Pres
 
 The mouse works too: scroll, click to select, click again to open, click a view, a search filter or the play button.
 
+![Search results grouped into songs, artists, albums and playlists](docs/search.png)
+
 ### Themes
 
 `t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. Each is one entry in `theme.blood`.
+
+![The six themes: Catppuccin, Everforest, Gruvbox, Tokyo Night, Nord and Original](docs/themes.png)
 
 ## Files
 
