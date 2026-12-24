@@ -4,7 +4,8 @@
 Usage: fake_spotify.py PORT [--no-device] [--playing] [--lag]
 --playing starts with music on "Fake Speaker".
 --lag reports a change of device two seconds late, as Spotify can.
-POST /test/open adds the player "Test Mac", as opening the Spotify app would.
+POST /test/open adds the player "Test Mac", as opening the Spotify app would. With ?id=ID&name=NAME
+it adds that one, to stand in for the built-in player, which cannot connect to this server.
 Every request is logged to stderr.
 """
 import base64, hashlib, json, sys, time
@@ -68,7 +69,7 @@ class H(BaseHTTPRequestHandler):
         if self.command in ("PUT", "POST") and self.headers.get("Content-Length") is None:
             return self.reply(411, {"error": {"status": 411, "message": "Length Required"}})
         if p == "/test/open":
-            devices["mac1"] = "Test Mac"
+            devices[q.get("id", ["mac1"])[0]] = q.get("name", ["Test Mac"])[0]
             return self.reply(204)
         if p.startswith("/cover/"):
             # A gradient that differs by track, as a PPM picture.

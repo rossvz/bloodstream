@@ -37,6 +37,21 @@ jobs:
           curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
           sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install the ALSA headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            .blood/engine
+          key: engine-${{ matrix.target }}-${{ hashFiles('engine/**') }}
+          restore-keys: engine-${{ matrix.target }}-
+      - name: Build the player
+        working-directory: engine
+        run: |
+          cargo build --release --locked
+          cargo test --release --locked
       - name: Fetch dependencies
         run: blood pkg fetch
       - run: blood check

@@ -178,7 +178,7 @@ priv fn prompt(label: str) -> str needs { std.sys.Stdio } fails { AppError } {
 
 /// Interactive login. With `manual`, the redirected URL is pasted instead of received,
 /// which works over SSH.
-pub fn login(manual: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { AppError, std.sys.IoError } {
+pub fn login(manual: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, EngineSys } fails { AppError, std.sys.IoError } {
     let cfg = load_config()?
     if cfg.client_id.is_empty() {
         std.sys.Stdio.write_out("Spotify needs every app to have its own client ID, and requires Premium on the account that owns it.\nCreate one (about 2 minutes):\n\n  1. Open https://developer.spotify.com/dashboard and choose Create app\n  2. Redirect URI: ${redirect_uri(cfg)}\n  3. Select Web API, save, and copy the Client ID\n\n")?
@@ -206,5 +206,29 @@ pub fn login(manual: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.
     }
     let tokens = exchange_code(cfg, code, verifier)?
     save_tokens(cfg.dir, tokens)?
-    std.sys.Stdio.write_out("Logged in. Run `bloodstream` to start.\n")?
+    if !cfg.player.is_empty() {
+        cfg.player = ""
+        save_config(cfg)?
+    }
+    // The player only knows the real Spotify, so a test login ends here.
+    if is_loopback_base(cfg.api_base) {
+        std.sys.Stdio.write_out("Logged in. Run `bloodstream` to start.\n")?
+        return
+    }
+    std.sys.Stdio.write_out("\nLogged in. One more approval lets bloodstream itself play music on this computer.\n")?
+    engine_login(cfg, manual)?
+    std.sys.Stdio.write_out("All set. Run `bloodstream` to start.\n")?
+}
+
+/// Offers the player's login to someone who logged in before there was a player.
+pub fn offer_engine(mut cfg: Config) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, EngineSys } fails { AppError, std.sys.IoError } {
+    std.sys.Stdio.write_out("bloodstream can now play music itself, without the Spotify app.\nSpotify asks you to approve that once on each computer, in the browser.\n\n")?
+    let answer = prompt("Press Enter to approve, or type s to keep using the Spotify app: ")?
+    if answer == "s" {
+        cfg.player = "app"
+        save_config(cfg)?
+        std.sys.Stdio.write_out("Using the Spotify app. `bloodstream login` changes that.\n")?
+        return
+    }
+    engine_login(cfg, false)?
 }

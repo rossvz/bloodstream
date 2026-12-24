@@ -6,14 +6,13 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
+Music plays on the computer you run bloodstream on, through a player built into it, and stops when you quit. No Spotify app is needed. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
 
 ## Requirements
 
 - Spotify **Premium**
-- The Spotify desktop app, logged in, or `spotifyd`, on each computer you want to hear music from
 - Arch Linux (or any Linux with glibc 2.27+, x86-64 with AVX2 or arm64), or macOS 15+ on **Apple Silicon**. Blood has no Intel Mac compiler.
-- To build from source: `sudo pacman -S --needed clang curl git` on Arch, `xcode-select --install` on macOS.
+- To build from source: `sudo pacman -S --needed clang curl git alsa-lib pkgconf` on Arch, `xcode-select --install` on macOS.
 
 ## Install
 
@@ -37,7 +36,7 @@ The macOS binary is not notarised. If you download it with a browser, macOS bloc
 ./install.sh
 ```
 
-This installs the Blood 0.0.22 compiler into `~/.blood` if you don't have it, builds bloodstream and copies it to `~/.local/bin`.
+This installs the Blood 0.0.22 compiler into `~/.blood` and Rust into `~/.cargo` if you don't have them, builds bloodstream and copies it to `~/.local/bin`.
 
 ## Update
 
@@ -60,6 +59,8 @@ Spotify requires each app to have its own client ID, so the first login walks yo
 3. Select **Web API**, save, and copy the **Client ID**.
 
 Your browser then opens to approve access. A client secret is optional: leave it blank and the login uses PKCE, which needs none.
+
+Then a second approval lets the built-in player stream music. It is separate because Spotify does not offer streaming to apps like the one you just created, so the player signs in as Spotify's own desktop client. Do this once on each computer.
 
 Over SSH, use `bloodstream login --manual` and paste the redirected address back.
 
@@ -108,8 +109,9 @@ The cover of the current song sits in the bottom left corner. Kitty and Ghostty 
 
 In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by you:
 
-- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match). Add `"device"` if Spotify lists this computer under a name other than its own; `bloodstream devices` shows the names
+- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match). Add `"device"` if Spotify lists this computer under a name other than its own; `bloodstream devices` shows the names. Set `"player": "app"` to play through the Spotify app instead of the built-in player
 - `tokens.json`: your login
+- `engine/`: the player's login and volume, and `engine.log`, which says why when there is no sound
 - `settings.json`: the theme you picked
 
 `BLOODSTREAM_CLIENT_ID` and `BLOODSTREAM_CLIENT_SECRET` override the file, as does `BLOODSTREAM_DEVICE`.
@@ -121,11 +123,15 @@ In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by
   - Search returns 10 results per type at a time; more load as you scroll.
   - Track lists are only available for playlists you own or collaborate on. Others still play with `P`.
   - Artist top tracks and browse/new releases are not available.
+- **The player is unofficial.** It uses [librespot](https://github.com/librespot-org/librespot) (MIT licence), an independent reimplementation of Spotify's protocol that Spotify does not support. A change on Spotify's side can break it until librespot catches up.
 - HTTP proxies are not supported.
 
 ## Develop
 
+The player in `engine/` is a Rust library linked into the program, so build it first:
+
 ```sh
+(cd engine && cargo build --release && cargo test --release)
 blood test
 blood check && blood lint
 ```
@@ -151,5 +157,7 @@ export XDG_CONFIG_HOME=/tmp/bloodstream-test BLOODSTREAM_CLIENT_ID=test BLOODSTR
 bloodstream login
 bloodstream
 ```
+
+The built-in player cannot connect to the fake server, so the second login is skipped there.
 
 The address overrides are honoured only for `127.0.0.1`.
