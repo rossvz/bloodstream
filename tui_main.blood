@@ -7,14 +7,25 @@ priv fn flush_jobs(mut app: App, loads: std.sync.Channel<Load>, commands: std.sy
     for command in move c { let _ = commands.try_send(move command) }
 }
 
+/// Saves a newly picked theme.
+priv fn flush_theme(mut app: App, dir: str) needs { std.sys.Fs } {
+    if !app.save_theme { return }
+    app.save_theme = false
+    try { save_theme(dir, app.theme)? } catch {
+        std.sys.IoError { .. } => toast(mut app, "Could not save the theme")
+    }
+}
+
 priv fn handle_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action {
     match ev {
         terminal.Event.Key { code, mods, kind, .. } => {
             if kind == terminal.KEY_RELEASE { return .None }
             if key(mut app, code, mods) { .Redraw } else { .Quit }
         }
-        terminal.Event.Mouse { kind, button, col, row, .. } => {
-            mouse(mut app, kind, button, col.to_u64(), row.to_u64())
+        terminal.Event.Mouse { kind, .. } => {
+            // Clicks arrive as `Msg.Click` from the node under the pointer.
+            if kind != terminal.MOUSE_SCROLL_DOWN && kind != terminal.MOUSE_SCROLL_UP { return .None }
+            wheel(mut app, kind == terminal.MOUSE_SCROLL_DOWN)
             .Redraw
         }
         terminal.Event.Paste { span } => {
@@ -47,6 +58,8 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
     let waker = wake.waker()
     let app = App.new()
     app.now = std.sys.Clock.now()
+    let dir = std.sync.Mutex.with(session) { s => s.cfg.dir.clone() }
+    app.theme = load_theme(dir)
     // Load the player state and playlists up front, so they are ready when asked for.
     app.commands.push(.Refresh)
     app.loads.push(Load { key: "playlists" })
@@ -66,12 +79,14 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
                 s.now = std.sys.Clock.now()
                 let changed = receive(mut s, move msg)
                 flush_jobs(mut s, loads, commands)
+                flush_theme(mut s, dir)
                 if changed { tui.Action.Redraw } else { tui.Action.None }
             },
             { mut s, ev, rx =>
                 s.now = std.sys.Clock.now()
                 let action = handle_event(mut s, ev, rx)
                 flush_jobs(mut s, loads, commands)
+                flush_theme(mut s, dir)
                 action
             },
         )

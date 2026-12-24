@@ -77,4 +77,22 @@ pub enum Msg {
     Failed { key: str, message: str },
     Now { playing: Playing },
     Toast { text: str },
+    Click { target: Target },
+}
+
+/// Something on screen the mouse can press.
+@derive(Copy, Eq)
+pub enum Target {
+    Tab { at: u64 },
+    SearchBox,
+    SearchFilter { at: u64 },
+    /// A position in the visible rows of the list.
+    Row { at: u64 },
+    Back,
+    PlayPause,
+    Help,
+    ThemePicker,
+    Theme { at: u64 },
+    /// Outside an open dialog.
+    Outside,
 }

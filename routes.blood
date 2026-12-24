@@ -64,6 +64,8 @@ priv fn section(v: std.json.Value, key: str, title: str, mut out: Vec<Item>) {
     let found: Vec<Item> = []
     parse_list(s, "items", mut found)
     if found.is_empty() { return }
+    // An unnamed header is a blank line between sections.
+    if !out.is_empty() { out.push(Item { kind: .Header }) }
     out.push(Item { kind: .Header, name: title.clone() })
     out.append_move(move found)
 }
@@ -76,7 +78,7 @@ pub fn read_page(key: str, offset: u64, v: std.json.Value) -> (Vec<Item>, u64) {
     if kind == "search" {
         let arg = key_arg(key)
         if arg.starts_with("all:") {
-            section(v, "tracks", "Tracks", mut items)
+            section(v, "tracks", "Songs", mut items)
             section(v, "artists", "Artists", mut items)
             section(v, "albums", "Albums", mut items)
             section(v, "playlists", "Playlists", mut items)
@@ -96,6 +98,7 @@ pub fn read_page(key: str, offset: u64, v: std.json.Value) -> (Vec<Item>, u64) {
             if parse_item(c) is .Some(item) {
                 items.push(Item { kind: .Header, name: "Now playing" })
                 items.push(move item)
+                items.push(Item { kind: .Header })
                 items.push(Item { kind: .Header, name: "Up next" })
             }
         }

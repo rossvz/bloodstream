@@ -7,82 +7,258 @@ pub fn clock_text(ms: u64) -> str {
     "${s / 60}:$pad$sec"
 }
 
-priv fn green() -> tui.Color { tui.Color.rgb(30u8, 215u8, 96u8) }
-priv fn muted() -> tui.Color { tui.Color.rgb(140u8, 140u8, 140u8) }
-priv fn band() -> tui.Color { tui.Color.rgb(45u8, 55u8, 50u8) }
-priv fn warn() -> tui.Color { tui.Color.rgb(240u8, 120u8, 100u8) }
+/// The current theme as terminal colors.
+@derive(Copy)
+priv struct Palette {
+    base: tui.Color,
+    panel: tui.Color,
+    surface: tui.Color,
+    line: tui.Color,
+    text: tui.Color,
+    subtext: tui.Color,
+    muted: tui.Color,
+    accent: tui.Color,
+    error: tui.Color,
+}
 
-priv fn icon(kind: Kind) -> str {
-    match kind {
-        .Track => "♪ "
-        .Episode => "◉ "
-        .Artist => "☺ "
-        .Album => "◎ "
-        .Playlist => "≡ "
-        .Device => "▣ "
-        .Header => ""
+priv fn palette(theme: u64) -> Palette {
+    Palette {
+        base: tui.Color.hex(THEMES[theme].base),
+        panel: tui.Color.hex(THEMES[theme].panel),
+        surface: tui.Color.hex(THEMES[theme].surface),
+        line: tui.Color.hex(THEMES[theme].line),
+        text: tui.Color.hex(THEMES[theme].text),
+        subtext: tui.Color.hex(THEMES[theme].subtext),
+        muted: tui.Color.hex(THEMES[theme].muted),
+        accent: tui.Color.hex(THEMES[theme].accent),
+        error: tui.Color.hex(THEMES[theme].error),
     }
 }
 
-priv fn draw_tabs(app: App, mut v: tui.View<Msg>) {
-    v.row(tui.Box { width: .Fill }) { mut v =>
-        for t in 0u64..8u64 {
-            let label = " ${t + 1}:${TAB_NAMES[t]} "
-            if t == app.tab {
-                v.text(label, .{ reverse: true, bold: true, foreground: green() })
-            } else {
-                v.text(label, .{ foreground: muted() })
+/// How the window is divided. Small windows give up spacing first, then the sidebar.
+@derive(Copy)
+priv struct Frame {
+    width: u64,
+    /// Room for blank lines around things.
+    roomy: bool,
+    sidebar: bool,
+    /// The search field and its filters replace the title.
+    search: bool,
+    /// Rows of the player at the bottom.
+    player: u64,
+    /// Rows left for the list.
+    list: u64,
+}
+
+priv const SIDEBAR: u64 = 24u64;
+
+priv fn frame(app: App, width: u64, height: u64) -> Frame {
+    let roomy = height >= 20
+    let sidebar = width >= 72 && height >= 14
+    let search = app.tab == 0 && app.back.is_empty()
+    let player: u64 = if roomy { 4 } else if height >= 8 { 2 } else { 1 }
+    // Blank line at the top, and one below the list.
+    let used: u64 = if roomy { player + 2 } else { player }
+    // The views, when there is no sidebar to hold them.
+    if !sidebar { used += if roomy { 2 } else { 1 } }
+    used += if search { if roomy { 6 } else { 2 } } else { if roomy { 2 } else { 1 } }
+    Frame { width, roomy, sidebar, search, player, list: if height > used { height - used } else { 1 } }
+}
+
+priv fn press(target: Target) -> Msg { Msg.Click { target } }
+
+priv fn blank(mut v: tui.View<Msg>, rows: u16) {
+    v.spacer(.Fill, .Fixed(rows))
+}
+
+priv fn nav_item(app: App, mut v: tui.View<Msg>, p: Palette, at: u64) {
+    let on = app.tab == at
+    v.row_keyed("nav$at", tui.Box {
+        width: .Fill,
+        padding: .x(2u8),
+        background: if on { p.surface } else { p.panel },
+        hover_background: p.surface,
+    }) { mut v =>
+        v.text(TAB_NAMES[at], .{ width: .Fill, bold: on, foreground: if on { p.accent } else { p.subtext } })
+    }
+    v.on_click(press(Target.Tab { at }))
+}
+
+priv fn draw_sidebar(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
+    let pad: u8 = if f.roomy { 1 } else { 0 }
+    v.col(tui.Box { width: .Fixed(SIDEBAR.to_u16()), height: .Fill, background: p.panel, padding: .xy(1u8, pad), clip: true }) { mut v =>
+        if f.roomy {
+            v.text("  bloodstream", .{ bold: true, foreground: p.text })
+            blank(mut v, 1)
+        }
+        for at in 0u64..8u64 {
+            if f.roomy && (at == 1 || at == 6) {
+                blank(mut v, 1)
+                v.text(if at == 1 { "  Library" } else { "  Playback" }, .{ foreground: p.muted })
             }
+            nav_item(app, mut v, p, at)
+        }
+        v.spacer(.Fill, .Fill)
+        if f.roomy {
+            v.row_keyed("help", tui.Box { width: .Fill, padding: .x(2u8), hover_background: p.surface }) { mut v =>
+                v.text("Help", .{ width: .Fill, foreground: p.muted })
+                v.text("?", .{ foreground: p.muted })
+            }
+            v.on_click(press(.Help))
         }
     }
 }
 
-priv fn draw_title(app: App, mut v: tui.View<Msg>) {
-    v.row(tui.Box { width: .Fill, gap: 1u8 }) { mut v =>
-        if app.tab == 0 && app.back.is_empty() {
-            let cursor = if app.mode == .Search { "▏" } else { "" }
-            v.text(" Search:", .{ bold: true, foreground: green() })
-            v.text_untrusted("${app.query}$cursor", .{ width: .Fill })
-            for f in 0u64..5u64 {
-                if f == app.search_filter { v.text(FILTERS[f], .{ underline: true, bold: true }) }
-                else { v.text(FILTERS[f], .{ foreground: muted() }) }
+/// The views on one line, for windows without room for the sidebar.
+priv fn draw_tabs(app: App, mut v: tui.View<Msg>, p: Palette) {
+    v.row(tui.Box { width: .Fill, gap: 2u8, clip: true }) { mut v =>
+        // Start late enough that the current view is on screen.
+        let first: u64 = if v.width() < 70 && app.tab > 2 { app.tab - 2 } else { 0 }
+        for at in first..8u64 {
+            let on = app.tab == at
+            v.row_keyed("nav$at") { mut v =>
+                v.text(TAB_NAMES[at], .{ bold: on, foreground: if on { p.accent } else { p.muted } })
+            }
+            v.on_click(press(Target.Tab { at }))
+        }
+    }
+}
+
+priv const FILTER_NAMES: [str; 5] = ["All", "Songs", "Artists", "Albums", "Playlists"];
+
+priv fn draw_search(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
+    let typing = app.mode == .Search
+    v.row_keyed("search", tui.Box {
+        width: .Fill,
+        gap: 1u8,
+        padding: .x(1u8),
+        border: if f.roomy { .Rounded } else { .None },
+        border_color: if typing { p.accent } else { p.line },
+        background: if f.roomy { p.base } else { p.surface },
+    }) { mut v =>
+        let cursor = if typing { "▏" } else { "" }
+        if app.query.is_empty() {
+            v.row(tui.Box { width: .Fill }) { mut v =>
+                v.text(cursor, .{ foreground: p.accent })
+                v.text("Songs, artists, albums or playlists", .{ width: .Fill, foreground: p.muted })
             }
         } else {
-            v.text_untrusted(" ${app.page.title}", .{ bold: true, foreground: green(), width: .Fill })
+            // Cut on the left, so the end being typed stays visible.
+            v.text_untrusted("${app.query}$cursor", .{ width: .Fill, foreground: p.text, cut: .Left })
         }
+        if app.page.loading { v.text("Searching", .{ foreground: p.muted }) }
+    }
+    v.on_click(press(.SearchBox))
+    if f.roomy { blank(mut v, 1) }
+    v.row(tui.Box { width: .Fill, gap: 1u8, clip: true }) { mut v =>
+        for at in 0u64..5u64 {
+            let on = at == app.search_filter
+            v.row_keyed("filter$at", tui.Box {
+                padding: .x(1u8),
+                background: if on { p.accent } else { p.base },
+                hover_background: if on { p.accent } else { p.surface },
+            }) { mut v =>
+                v.text(FILTER_NAMES[at], .{ bold: on, foreground: if on { p.base } else { p.subtext } })
+            }
+            v.on_click(press(Target.SearchFilter { at }))
+        }
+    }
+    if f.roomy { blank(mut v, 1) }
+}
+
+/// What kind of thing the open page is, for pages reached from a list.
+priv fn page_kind(key: str) -> str {
+    let kind = key_kind(key)
+    if kind == "album" { "Album" }
+    else if kind == "playlist" { "Playlist" }
+    else if kind == "artist" { "Artist" }
+    else { "" }
+}
+
+priv fn draw_title(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
+    v.row(tui.Box { width: .Fill, gap: 2u8, padding: .x(2u8), clip: true }) { mut v =>
+        if !app.back.is_empty() {
+            v.row_keyed("back") { mut v => v.text("‹", .{ bold: true, foreground: p.accent }) }
+            v.on_click(press(.Back))
+        }
+        v.text_untrusted(app.page.title, .{ bold: true, foreground: p.text })
+        v.text(page_kind(app.page.key), .{ width: .Fill, foreground: p.muted })
         if app.mode == .Filter || !app.filter.is_empty() {
             let cursor = if app.mode == .Filter { "▏" } else { "" }
-            v.text_untrusted("filter: ${app.filter}$cursor", .{ reverse: true })
+            v.text("Filter", .{ foreground: p.muted })
+            v.text_untrusted("${app.filter}$cursor", .{ foreground: p.accent })
+        } else if app.page.loading && !app.page.items.is_empty() {
+            v.text("Loading", .{ foreground: p.muted })
         }
-        let status = if app.page.loading { "loading… " } else { "" }
-        v.text(status, .{ foreground: muted() })
     }
+    if f.roomy { blank(mut v, 1) }
 }
 
-priv fn draw_row(app: App, mut v: tui.View<Msg>, i: u64, selected: bool) {
+/// One list row. `at` is its position among the visible rows, `i` its index in the page.
+priv fn draw_row(app: App, mut v: tui.View<Msg>, p: Palette, at: u64, i: u64, wide: bool) {
     let kind = app.page.items[i].kind
     if kind == .Header {
-        v.text_untrusted(" ${app.page.items[i].name}", .{ bold: true, foreground: muted() })
+        v.row(tui.Box { width: .Fill, padding: .x(2u8) }) { mut v =>
+            v.text_untrusted(app.page.items[i].name, .{ width: .Fill, foreground: p.muted })
+        }
         return
     }
-    let bg = if selected { band() } else { tui.Color.default() }
+    let selected = at == app.page.selected && app.mode != .Search
     let playing = app.playing.active && !app.page.items[i].uri.is_empty() && app.page.items[i].uri == app.playing.uri
-    let fg = if playing { green() } else { tui.Color.default() }
-    let mark = if selected { "▌" } else { " " }
-    v.row(tui.Box { width: .Fill, gap: 1u8, background: bg }) { mut v =>
-        v.text(mark, .{ foreground: green() })
-        v.text(icon(kind), .{ foreground: if playing { green() } else { muted() } })
-        v.text_untrusted(app.page.items[i].name, .{ width: .FillWeight(5u8), foreground: fg, bold: selected })
-        v.text_untrusted(app.page.items[i].sub, .{ width: .FillWeight(3u8), foreground: muted() })
-        if v.width() >= 90 {
-            v.text_untrusted(app.page.items[i].info, .{ width: .FillWeight(3u8), foreground: muted() })
+    let active = playing || (kind == .Device && app.page.items[i].info == "active")
+    let detail = if selected { p.subtext } else { p.muted }
+    v.row_keyed("row$at", tui.Box {
+        width: .Fill,
+        background: if selected { p.surface } else { p.base },
+        hover_background: p.surface,
+    }) { mut v =>
+        let mark = if selected { "▎" } else if playing { "♪" } else { "" }
+        v.text(mark, .{ width: .Fixed(2u16), foreground: p.accent })
+        v.text_untrusted(app.page.items[i].name, .{ width: .FillWeight(5u8), bold: selected || active, foreground: if active { p.accent } else { p.text } })
+        v.spacer(.Fixed(2u16), .Fixed(1u16))
+        v.text_untrusted(app.page.items[i].sub, .{ width: .FillWeight(3u8), foreground: detail })
+        if wide {
+            v.spacer(.Fixed(2u16), .Fixed(1u16))
+            v.text_untrusted(app.page.items[i].info, .{ width: .FillWeight(3u8), foreground: detail })
         }
         let time = if app.page.items[i].duration_ms > 0 { clock_text(app.page.items[i].duration_ms) } else { "" }
-        v.text(time, .{ width: .Fixed(6u16), align: .End, foreground: muted() })
+        v.text(time, .{ width: .Fixed(8u16), align: .End, foreground: detail })
+        v.spacer(.Fixed(2u16), .Fixed(1u16))
+    }
+    v.on_click(press(Target.Row { at }))
+}
+
+/// A quiet message in the middle of an empty list.
+priv fn draw_note(mut v: tui.View<Msg>, p: Palette, title: str, hint: str, color: tui.Color) {
+    v.col(tui.Box { width: .Fill, height: .Fill, padding: .x(2u8), justify: .Center }) { mut v =>
+        v.text_untrusted(title, .{ width: .Fill, align: .Center, wrap: true, foreground: color })
+        if !hint.is_empty() { v.text(hint, .{ width: .Fill, align: .Center, wrap: true, foreground: p.muted }) }
     }
 }
 
-priv fn draw_list(mut app: App, mut v: tui.View<Msg>) {
+priv fn draw_empty(app: App, mut v: tui.View<Msg>, p: Palette) {
+    if app.page.loading { draw_note(mut v, p, "Loading", "", p.muted) }
+    else if !app.filter.is_empty() { draw_note(mut v, p, "No matches", "", p.subtext) }
+    else if app.page.key == "search:" { draw_note(mut v, p, "What do you want to hear?", "", p.subtext) }
+    else if app.page.key.starts_with("search:") { draw_note(mut v, p, "No results", "", p.subtext) }
+    else if app.page.key == "devices" { draw_note(mut v, p, "No devices found", "Open Spotify on a phone or computer, then come back here.", p.subtext) }
+    else { draw_note(mut v, p, "Nothing here yet", "", p.subtext) }
+}
+
+/// The part of the rows on screen, as a thin bar on the right edge.
+priv fn draw_scrollbar(app: App, mut v: tui.View<Msg>, p: Palette, total: u64) {
+    let h = app.height
+    let size = std.num.max(h * h / total, 1)
+    let start = app.page.top * (h - size) / (total - h)
+    v.col(tui.Box { width: .Fixed(1u16), height: .Fill }) { mut v =>
+        for y in 0..h {
+            let on = y >= start && y < start + size
+            v.text(if on { "▐" } else { " " }, .{ foreground: p.line })
+        }
+    }
+}
+
+priv fn draw_list(mut app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
     let rows = visible(app)
     let h = app.height
     // Keep the selection in the window.
@@ -91,20 +267,18 @@ priv fn draw_list(mut app: App, mut v: tui.View<Msg>) {
     if rows.len() <= h { app.page.top = 0 }
     // Show the header above the first item.
     if app.page.top == 1 && app.page.selected < h { app.page.top = 0 }
-    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+    v.row(tui.Box { width: .Fill, height: .Fill, clip: true }) { mut v =>
         if !app.page.error.is_empty() {
-            v.text_untrusted(" ${app.page.error}", .{ foreground: warn(), wrap: true, width: .Fill })
+            draw_note(mut v, p, app.page.error, "", p.error)
         } else if rows.is_empty() {
-            let hint = if app.page.loading { " Loading…" }
-                else if app.page.key == "search:" { " Type to search Spotify. Tab changes the filter." }
-                else if app.page.key == "devices" { " No devices. Open Spotify on a phone or computer, then press R." }
-                else { " Nothing here." }
-            v.text(hint, .{ foreground: muted() })
+            draw_empty(app, mut v, p)
         } else {
-            let end = std.num.min(app.page.top + h, rows.len())
-            for at in app.page.top..end {
-                draw_row(app, mut v, rows[at], at == app.page.selected && app.mode != .Search)
+            let main = if f.sidebar { f.width - SIDEBAR } else { f.width }
+            v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+                let end = std.num.min(app.page.top + h, rows.len())
+                for at in app.page.top..end { draw_row(app, mut v, p, at, rows[at], main >= 80) }
             }
+            if rows.len() > h { draw_scrollbar(app, mut v, p, rows.len()) }
         }
     }
 }
@@ -115,81 +289,220 @@ priv fn repeated(s: str, n: u64) -> str {
     out
 }
 
-priv fn draw_player(app: App, mut v: tui.View<Msg>) {
-    let p = app.playing.active
-    v.row(tui.Box { width: .Fill, gap: 1u8 }) { mut v =>
-        if p {
-            v.text(if app.playing.is_playing { " ▶" } else { " ⏸" }, .{ foreground: green() })
-            v.text_untrusted(app.playing.track, .{ bold: true })
-            v.text_untrusted(app.playing.artists, .{ foreground: muted(), width: .Fill })
-        } else {
-            v.text(" Nothing playing", .{ foreground: muted() })
-        }
-    }
+/// A bar `width` cells long, filled up to `at` out of `total`.
+priv fn draw_bar(mut v: tui.View<Msg>, p: Palette, at: u64, total: u64, width: u64) {
+    let done = if total > 0 { std.num.min(at * width / total, width) } else { 0 }
+    v.text(repeated("━", done), .{ foreground: p.accent })
+    v.text(repeated("━", width - done), .{ foreground: p.line })
+}
+
+/// Play state, position, progress and length, `width` cells in all.
+priv fn draw_progress(app: App, mut v: tui.View<Msg>, p: Palette, width: u64) {
+    let total = if app.playing.active { app.playing.duration_ms } else { 0 }
     let at = progress_ms(app)
-    let total = if p { app.playing.duration_ms } else { 0 }
-    let width = v.width().to_u64()
-    let bar = if width > 18 { width - 16 } else { 2 }
-    let done = if total > 0 { std.num.min(at * bar / total, bar) } else { 0 }
-    v.row(tui.Box { width: .Fill }) { mut v =>
-        v.text(" ${clock_text(at)} ", .{ foreground: muted() })
-        v.text(repeated("━", done), .{ foreground: green() })
-        v.text(repeated("─", bar - done), .{ foreground: muted() })
-        v.text(" ${clock_text(total)}", .{ foreground: muted() })
-    }
-    v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
-        if !app.toast.is_empty() {
-            v.text_untrusted(" ${app.toast}", .{ foreground: green(), width: .Fill })
-        } else {
-            let keys = match app.mode {
-                .Search => " type to search  ↓ results  tab filter  esc done  ctrl-c quit",
-                .Filter => " type to filter  enter keep  esc clear",
-                .Browse => " space play  / search  enter open  ? help  q quit",
-            }
-            v.text(keys, .{ foreground: muted(), width: .Fill })
+    let (now, end) = (clock_text(at), clock_text(total))
+    let labels = now.len() + end.len() + 7
+    v.row(tui.Box { width: .Fixed(width.to_u16()), clip: true }) { mut v =>
+        v.row_keyed("play") { mut v =>
+            v.text(if app.playing.is_playing { "▶" } else { "❚❚" }, .{ width: .Fixed(3u16), foreground: p.text })
         }
-        if p {
-            let shuffle = if app.playing.shuffle { "shuffle" } else { "" }
-            let repeat = if app.playing.repeat == "off" { "" } else { "repeat:${app.playing.repeat}" }
-            v.text(shuffle, .{ foreground: green() })
-            v.text_untrusted(repeat, .{ foreground: green() })
-            v.text_untrusted("${app.playing.device} ${app.playing.volume}% ", .{ foreground: muted() })
+        v.on_click(press(.PlayPause))
+        v.text(now, .{ foreground: p.subtext })
+        v.spacer(.Fixed(2u16), .Fixed(1u16))
+        draw_bar(mut v, p, at, total, if width > labels { width - labels } else { 0 })
+        v.spacer(.Fixed(2u16), .Fixed(1u16))
+        v.text(end, .{ foreground: p.muted })
+    }
+}
+
+/// Shuffle and repeat, shown only while they are on.
+priv fn draw_modes(app: App, mut v: tui.View<Msg>, p: Palette) {
+    if app.playing.shuffle { v.text("Shuffle", .{ foreground: p.accent }) }
+    if app.playing.repeat == "context" { v.text("Repeat", .{ foreground: p.accent }) }
+    if app.playing.repeat == "track" { v.text("Repeat one", .{ foreground: p.accent }) }
+}
+
+priv fn draw_player(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
+    let on = app.playing.active
+    let title = if on { app.playing.track.clone() } else { "Nothing playing" }
+    let side: u8 = if f.roomy { 3 } else { 2 }
+    let inner = if f.width > side.to_u64() * 2 { f.width - side.to_u64() * 2 } else { 1 }
+    v.col(tui.Box {
+        width: .Fill,
+        height: .Fixed(f.player.to_u16()),
+        background: p.panel,
+        padding: .xy(side, if f.roomy { 1u8 } else { 0u8 }),
+        clip: true,
+    }) { mut v =>
+        if f.width >= 72 && f.player > 1 {
+            // Track on the left, progress in the middle, device on the right.
+            let edge = inner * 27 / 100
+            let middle = inner - edge * 2 - 4
+            v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
+                v.text_untrusted(title, .{ width: .Fixed(edge.to_u16()), bold: on, foreground: if on { p.text } else { p.muted } })
+                if on {
+                    draw_progress(app, mut v, p, middle)
+                    v.text_untrusted(app.playing.device, .{ width: .Fixed(edge.to_u16()), align: .End, foreground: p.subtext })
+                }
+            }
+            if on {
+                v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
+                    v.text_untrusted(app.playing.artists, .{ width: .Fixed(edge.to_u16()), foreground: p.subtext })
+                    v.row(tui.Box { width: .Fixed(middle.to_u16()), gap: 2u8, justify: .Center }) { mut v => draw_modes(app, mut v, p) }
+                    v.row(tui.Box { width: .Fixed(edge.to_u16()), justify: .End }) { mut v => draw_bar(mut v, p, app.playing.volume, 100, 10) }
+                }
+            }
+        } else {
+            if f.player > 1 {
+                v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
+                    v.text_untrusted(title, .{ bold: on, foreground: if on { p.text } else { p.muted } })
+                    v.text_untrusted(app.playing.artists, .{ width: .Fill, foreground: p.subtext })
+                    draw_modes(app, mut v, p)
+                }
+            }
+            if on { draw_progress(app, mut v, p, inner) }
         }
     }
 }
 
-priv const HELP: [str; 16] = [
-    " 1-8 / Tab   switch view            /        search (Tab: change filter)",
-    " j k ↑ ↓     move                   g G      top / bottom",
-    " Enter       play or open           Esc h    back",
-    " P           play whole album, playlist or artist",
-    " f           filter the list        R        reload",
-    "",
-    " space       play / pause           n p      next / previous",
-    " ← →         seek 10 seconds        + -      volume",
-    " s           shuffle                r        repeat",
-    " a           add to queue",
-    " l           save to library        L        remove from library",
-    "",
-    " Playback needs Spotify Premium and a running Spotify device.",
-    " Pick one under 8:Devices.",
-    "",
-    " Any key closes this help.",
+/// A dialog in the middle of the window. Clicking outside closes it.
+priv fn dialog_box(p: Palette, width: u16) -> tui.Overlay {
+    tui.Overlay {
+        width: .Fixed(width),
+        background: p.panel,
+        border: .Rounded,
+        border_color: p.line,
+        padding: .xy(3u8, 1u8),
+        trap_focus: false,
+    }
+}
+
+/// A theme's colors on its own background.
+priv fn draw_swatch(mut v: tui.View<Msg>, p: Palette) {
+    v.row(tui.Box { background: p.base, padding: .x(1u8), gap: 1u8 }) { mut v =>
+        v.text("●", .{ foreground: p.accent })
+        v.text("●", .{ foreground: p.text })
+        v.text("●", .{ foreground: p.muted })
+        v.text("●", .{ foreground: p.error })
+    }
+}
+
+priv fn draw_themes(app: App, mut v: tui.View<Msg>, p: Palette) {
+    v.overlay("themes", dialog_box(p, 42u16)) { mut v =>
+        v.text("Theme", .{ bold: true, foreground: p.text })
+        blank(mut v, 1)
+        for at in 0..THEMES.len() {
+            let on = at == app.theme
+            v.row_keyed("theme$at", tui.Box { width: .Fill, background: if on { p.surface } else { p.panel }, hover_background: p.surface }) { mut v =>
+                v.text(if on { "▎" } else { "" }, .{ width: .Fixed(2u16), foreground: p.accent })
+                v.text(THEMES[at].name, .{ width: .Fill, bold: on, foreground: if on { p.text } else { p.subtext } })
+                draw_swatch(mut v, palette(at))
+            }
+            v.on_click(press(Target.Theme { at }))
+        }
+    }
+    v.on_backdrop_click(press(.Outside))
+}
+
+/// Shortcuts by group. A line without a key is a heading.
+priv const HELP_LEFT: [(str, str); 12] = [
+    ("", "Getting around"),
+    ("/", "Search"),
+    ("f", "Filter this list"),
+    ("Enter", "Open or play"),
+    ("Esc", "Back"),
+    ("↑ ↓", "Move"),
+    ("g G", "Top, bottom"),
+    ("Tab", "Next view"),
+    ("1 to 8", "Go to a view"),
+    ("R", "Reload"),
+    ("t", "Theme"),
+    ("q", "Quit"),
+];
+priv const HELP_RIGHT: [(str, str); 12] = [
+    ("", "Playback"),
+    ("Space", "Play or pause"),
+    ("n p", "Next, previous"),
+    ("← →", "Seek 10 seconds"),
+    ("+ -", "Volume"),
+    ("s", "Shuffle"),
+    ("r", "Repeat"),
+    ("", "Music"),
+    ("P", "Play all of it"),
+    ("a", "Add to queue"),
+    ("l", "Save to library"),
+    ("L", "Remove from library"),
 ];
 
-pub fn draw(mut app: App, mut v: tui.View<Msg>) {
-    let rows = v.height().to_u64()
-    app.height = if rows > CHROME { rows - CHROME + 1 } else { 1 }
-    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
-        draw_tabs(app, mut v)
-        draw_title(app, mut v)
-        if app.help {
-            v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
-                for i in 0u64..16u64 { v.text(HELP[i], .{}) }
+priv fn draw_shortcuts(mut v: tui.View<Msg>, p: Palette, rows: [(str, str); 12], split: bool) {
+    v.col(tui.Box { width: .Fill }) { mut v =>
+        for i in 0u64..12u64 {
+            let (keys, what) = rows[i]
+            if keys.is_empty() {
+                if i > 0 && split { blank(mut v, 1) }
+                v.text(what, .{ bold: true, foreground: p.accent })
+            } else {
+                v.row(tui.Box { width: .Fill }) { mut v =>
+                    v.text(keys, .{ width: .Fixed(8u16), foreground: p.text })
+                    v.text(what, .{ width: .Fill, foreground: p.subtext })
+                }
+            }
+        }
+    }
+}
+
+priv fn draw_help(mut v: tui.View<Msg>, p: Palette) {
+    let split = v.width() >= 72
+    v.overlay("help", dialog_box(p, if split { 68u16 } else { 38u16 })) { mut v =>
+        if split {
+            v.row(tui.Box { width: .Fill, gap: 4u8 }) { mut v =>
+                draw_shortcuts(mut v, p, HELP_LEFT, true)
+                draw_shortcuts(mut v, p, HELP_RIGHT, true)
             }
         } else {
-            draw_list(mut app, mut v)
+            draw_shortcuts(mut v, p, HELP_LEFT, false)
+            draw_shortcuts(mut v, p, HELP_RIGHT, false)
         }
-        draw_player(app, mut v)
     }
+    v.on_backdrop_click(press(.Outside))
+}
+
+priv fn draw_toast(app: App, mut v: tui.View<Msg>, p: Palette) {
+    v.overlay("toast", tui.Overlay {
+        anchor: .TopRight,
+        offset_x: -2i16,
+        offset_y: 1i16,
+        max_width: 60u16,
+        background: p.surface,
+        padding: .x(2u8),
+        backdrop: false,
+        trap_focus: false,
+    }) { mut v => v.text_untrusted(app.toast, .{ foreground: p.text }) }
+}
+
+pub fn draw(mut app: App, mut v: tui.View<Msg>) {
+    let f = frame(app, v.width().to_u64(), v.height().to_u64())
+    let p = palette(app.theme)
+    app.height = f.list
+    v.col(tui.Box { width: .Fill, height: .Fill, background: p.base, clip: true }) { mut v =>
+        v.row(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+            if f.sidebar { draw_sidebar(app, mut v, p, f) }
+            let pad: u8 = if f.roomy { 1 } else { 0 }
+            v.col(tui.Box { width: .Fill, height: .Fill, padding: .xy(if f.width >= 40 { 2u8 } else { 0u8 }, pad), clip: true }) { mut v =>
+                if !f.sidebar {
+                    v.row(tui.Box { width: .Fill, padding: .x(2u8) }) { mut v => draw_tabs(app, mut v, p) }
+                    if f.roomy { blank(mut v, 1) }
+                }
+                if f.search { draw_search(app, mut v, p, f) } else { draw_title(app, mut v, p, f) }
+                draw_list(mut app, mut v, p, f)
+            }
+        }
+        draw_player(app, mut v, p, f)
+    }
+    match app.dialog {
+        .None => (),
+        .Help => draw_help(mut v, p),
+        .Themes { .. } => draw_themes(app, mut v, p),
+    }
+    if !app.toast.is_empty() { draw_toast(app, mut v, p) }
 }

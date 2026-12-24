@@ -26,7 +26,7 @@ priv fn clean(s: str) -> str { terminal.sanitize(s) }
 priv fn print_items(items: Vec<Item>) needs { std.sys.Stdio } {
     for it in items {
         if it.kind == .Header {
-            say("\n${clean(it.name)}")
+            if !it.name.is_empty() { say("\n${clean(it.name)}") }
         } else {
             let time = if it.duration_ms > 0 { "  ${clock_text(it.duration_ms)}" } else { "" }
             let by = if it.sub.is_empty() { "" } else { "  -  ${clean(it.sub)}" }

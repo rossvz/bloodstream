@@ -4,15 +4,19 @@ pub const TAB_NAMES: [str; 8] = ["Search", "Playlists", "Liked", "Albums", "Rece
 priv const TAB_KEYS: [str; 8] = ["search:", "playlists", "liked", "albums", "recent", "top", "queue", "devices"];
 pub const FILTERS: [str; 5] = ["all", "track", "artist", "album", "playlist"];
 
-/// Rows above the list: tab bar and title line.
-pub const LIST_TOP: u64 = 2u64;
-/// Rows that are not the list.
-pub const CHROME: u64 = 6u64;
-
 priv const DEBOUNCE_NS: u64 = 180_000_000u64;
 
 @derive(Copy, Eq)
 pub enum Mode { Browse, Search, Filter }
+
+/// What covers the screen.
+@derive(Copy, Eq)
+pub enum Dialog {
+    None,
+    Help,
+    /// The theme picker. `before` is the theme to return to on cancel.
+    Themes { before: u64 },
+}
 
 pub struct App {
     page: Page,
@@ -33,7 +37,12 @@ pub struct App {
     shown_second: u64 = 0,
     toast: str = "",
     toast_until: u64 = 0,
-    help: bool = false,
+    dialog: Dialog = .None,
+    /// Index into `THEMES`.
+    theme: u64 = 0,
+    /// The user picked a theme that is not saved yet.
+    save_theme: bool = false,
+    /// Rows the list had on the last draw.
     height: u64 = 24,
     loads: Vec<Load> = [],
     commands: Vec<Command> = [],
@@ -269,9 +278,9 @@ priv fn activate(mut app: App) {
             }
             toast(mut app, "Playing $name")
         }
-        .Album => open(mut app, "album:$id", "Album: $name", uri)
-        .Playlist => open(mut app, "playlist:$id", "Playlist: $name", uri)
-        .Artist => open(mut app, "artist:$id", "Albums by $name", uri)
+        .Album => open(mut app, "album:$id", "$name", uri)
+        .Playlist => open(mut app, "playlist:$id", "$name", uri)
+        .Artist => open(mut app, "artist:$id", "$name", uri)
         .Device => {
             app.commands.push(Command.Transfer { device_id: id.clone(), name: name.clone() })
             toast(mut app, "Switching to $name")
@@ -360,11 +369,34 @@ priv fn edit_text(mut text: str, code: u32, ctrl: bool) -> bool {
     true
 }
 
+priv fn open_themes(mut app: App) { app.dialog = Dialog.Themes { before: app.theme } }
+
+priv fn keep_theme(mut app: App) {
+    app.dialog = .None
+    app.save_theme = true
+}
+
+/// Closes the dialog. The theme picker goes back to the theme it opened with.
+priv fn dismiss(mut app: App) {
+    if app.dialog is .Themes { before } { app.theme = before }
+    app.dialog = .None
+}
+
+/// Keys while a dialog is open. Moving in the theme picker applies the theme at once.
+priv fn dialog_key(mut app: App, code: u32) {
+    if !(app.dialog is .Themes { .. }) { app.dialog = .None; return }
+    let n = THEMES.len()
+    if code == terminal.KEY_DOWN || code == 'j' { app.theme = (app.theme + 1) % n }
+    else if code == terminal.KEY_UP || code == 'k' { app.theme = (app.theme + n - 1) % n }
+    else if code == terminal.KEY_ENTER { keep_theme(mut app) }
+    else if code == terminal.KEY_ESCAPE || code == 'q' || code == 't' { dismiss(mut app) }
+}
+
 /// Handles a key press. Returns false to quit.
 pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if ctrl && code == 'c' { return false }
-    if app.help { app.help = false; return true }
+    if app.dialog != .None { dialog_key(mut app, code); return true }
 
     if code == terminal.KEY_DOWN || (ctrl && code == 'n') {
         if app.mode != .Browse { app.mode = .Browse; settle_selection(mut app) } else { move_by(mut app, 1, true) }
@@ -403,19 +435,16 @@ pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     }
 
     if code == 'q' { return false }
-    if code == '?' { app.help = true }
+    if code == '?' { app.dialog = .Help }
+    else if code == 't' { open_themes(mut app) }
     else if code == 'j' { move_by(mut app, 1, true) }
     else if code == 'k' { move_by(mut app, 1, false) }
     else if code == 'g' || code == terminal.KEY_HOME { app.page.selected = 0; settle_selection(mut app) }
     else if code == 'G' || code == terminal.KEY_END { move_by(mut app, app.page.items.len(), true) }
     else if code >= '1' && code <= '8' { go_tab(mut app, (code - '1').to_u64()) }
     else if code == terminal.KEY_TAB {
-        if app.tab == 0 && app.back.is_empty() && !app.query.is_empty() {
-            app.search_filter = (app.search_filter + 1) % 5
-            query_changed(mut app, true)
-        } else {
-            go_tab(mut app, (app.tab + 1) % 8)
-        }
+        let back = (mods & terminal.MOD_SHIFT) != 0
+        go_tab(mut app, (app.tab + if back { 7 } else { 1 }) % 8)
     }
     else if code == '/' {
         if app.tab != 0 || !app.back.is_empty() { go_tab(mut app, 0) }
@@ -461,7 +490,7 @@ priv fn flush_now(mut app: App) {
 }
 
 pub fn paste(mut app: App, text: str) {
-    if app.mode == .Browse { return }
+    if app.mode == .Browse || app.dialog != .None { return }
     for c in text.chars() {
         if !printable(c) { continue }
         if app.mode == .Search { let _ = edit_text(mut app.query, c, false) }
@@ -524,6 +553,7 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
             if changed && app.page.key == "queue" && !app.page.loading { request(mut app) }
         }
         .Toast { text } => toast(mut app, text),
+        .Click { target } => click(mut app, target),
     }
     true
 }
@@ -553,30 +583,32 @@ priv fn tick(mut app: App) -> bool {
     changed
 }
 
-/// Wheel and click support.
-pub fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64) {
-    if kind == terminal.MOUSE_SCROLL_DOWN { move_by(mut app, 3, true); return }
-    if kind == terminal.MOUSE_SCROLL_UP { move_by(mut app, 3, false); return }
-    if kind != terminal.MOUSE_PRESS || button != 0 { return }
-    if row == 0 {
-        let x: u64 = 0
-        for t in 0u64..8u64 {
-            let w = TAB_NAMES[t].len() + 4
-            if col >= x && col < x + w { go_tab(mut app, t); return }
-            x += w
+/// Scrolls the list with the wheel.
+pub fn wheel(mut app: App, down: bool) {
+    if app.dialog == .None { move_by(mut app, 3, down) }
+}
+
+priv fn click(mut app: App, target: Target) {
+    match target {
+        .Tab { at } => go_tab(mut app, at),
+        .SearchBox => app.mode = .Search,
+        .SearchFilter { at } => {
+            app.search_filter = at
+            query_changed(mut app, true)
         }
-        return
-    }
-    if row < LIST_TOP || row >= LIST_TOP + app.height { return }
-    let rows = visible(app)
-    let at = app.page.top + row - LIST_TOP
-    if at >= rows.len() || app.page.items[rows[at]].kind == .Header { return }
-    // A click selects; a click on the selected row opens or plays it.
-    if app.page.selected == at {
-        app.mode = .Browse
-        activate(mut app)
-    } else {
-        app.page.selected = at
-        app.mode = .Browse
+        .Row { at } => {
+            app.mode = .Browse
+            // A click selects; a click on the selected row opens or plays it.
+            if app.page.selected == at { activate(mut app) } else { app.page.selected = at }
+        }
+        .Back => go_back(mut app),
+        .PlayPause => toggle_play(mut app),
+        .Help => app.dialog = .Help,
+        .ThemePicker => open_themes(mut app),
+        .Theme { at } => {
+            app.theme = at
+            keep_theme(mut app)
+        }
+        .Outside => dismiss(mut app),
     }
 }

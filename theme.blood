@@ -1,0 +1,45 @@
+namespace bloodstream
+
+/// A color theme, as 0xRRGGBB values. To add one, append it to `THEMES`.
+pub struct Theme {
+    /// Shown in the theme picker and saved in `settings.json`.
+    name: str,
+    /// Background of the main area.
+    base: u32,
+    /// Background of the sidebar and player.
+    panel: u32,
+    /// Background of the selected row, fields and dialogs.
+    surface: u32,
+    /// Outlines and the unplayed part of the progress bar.
+    line: u32,
+    text: u32,
+    subtext: u32,
+    muted: u32,
+    accent: u32,
+    error: u32,
+}
+
+/// The first theme is the default.
+pub const THEMES: [Theme; 6] = [
+    // Catppuccin Mocha: https://catppuccin.com/palette
+    Theme { name: "Catppuccin", base: 0x1e1e2e, panel: 0x181825, surface: 0x313244, line: 0x45475a, text: 0xcdd6f4, subtext: 0xa6adc8, muted: 0x7f849c, accent: 0xcba6f7, error: 0xf38ba8 },
+    // Everforest dark, medium contrast: https://github.com/sainnhe/everforest
+    Theme { name: "Everforest", base: 0x2d353b, panel: 0x232a2e, surface: 0x3d484d, line: 0x475258, text: 0xd3c6aa, subtext: 0x9da9a0, muted: 0x859289, accent: 0xa7c080, error: 0xe67e80 },
+    // Gruvbox dark: https://github.com/morhetz/gruvbox
+    Theme { name: "Gruvbox", base: 0x282828, panel: 0x1d2021, surface: 0x3c3836, line: 0x504945, text: 0xebdbb2, subtext: 0xa89984, muted: 0x928374, accent: 0xfabd2f, error: 0xfb4934 },
+    // Tokyo Night: https://github.com/folke/tokyonight.nvim
+    Theme { name: "Tokyo Night", base: 0x1a1b26, panel: 0x16161e, surface: 0x292e42, line: 0x3b4261, text: 0xc0caf5, subtext: 0xa9b1d6, muted: 0x737aa2, accent: 0x7aa2f7, error: 0xf7768e },
+    // Nord: https://www.nordtheme.com. It has no greys between nord3 and nord4, so subtext and
+    // muted are blends of the two.
+    Theme { name: "Nord", base: 0x2e3440, panel: 0x3b4252, surface: 0x434c5e, line: 0x4c566a, text: 0xeceff4, subtext: 0xbec5d1, muted: 0x929aaa, accent: 0x88c0d0, error: 0xd08770 },
+    // The green on black bloodstream started with.
+    Theme { name: "Original", base: 0x0f1216, panel: 0x0a0c0f, surface: 0x1f2925, line: 0x35403b, text: 0xdee2e7, subtext: 0xa0a6a3, muted: 0x7a817d, accent: 0x1ed760, error: 0xf07864 },
+];
+
+/// The index of the theme called `name`, or the default for an unknown one.
+pub fn theme_index(name: str) -> u64 {
+    for i in 0..THEMES.len() {
+        if THEMES[i].name == name { return i }
+    }
+    0
+}
