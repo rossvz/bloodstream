@@ -448,11 +448,16 @@ priv fn draw_swatch(mut v: tui.View<Msg>, p: Palette) {
     }
 }
 
+/// The dialog scrolls when the window has no room for all themes.
 priv fn draw_themes(app: App, mut v: tui.View<Msg>, p: Palette) {
     v.overlay("theme-dialog", dialog_box(p, 42u16, 0u8)) { mut v =>
         v.text("Theme", .{ bold: true, foreground: p.text })
         blank(mut v, 1)
-        for at in 0..THEMES.len() {
+        // Its border, padding and heading take six rows.
+        let height = v.height().to_u64()
+        let rows = std.num.min(THEMES.len(), if height > 7 { height - 6 } else { 1 })
+        let first = std.num.min(if app.theme > rows / 2 { app.theme - rows / 2 } else { 0 }, THEMES.len() - rows)
+        for at in first..first + rows {
             let on = at == app.theme
             v.row_keyed("theme$at", tui.Box { width: .Fill, background: if on { p.surface } else { p.panel }, hover_background: p.surface }) { mut v =>
                 v.text(if on { "▎" } else { "" }, .{ width: .Fixed(2u16), foreground: p.accent })

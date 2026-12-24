@@ -1,0 +1,38 @@
+namespace bloodstream
+
+// `blood bench` times these. Save a baseline with `--save before`, then `--compare before`.
+
+priv fn long_list(n: u64) -> App {
+    let app = App.new()
+    let rows: Vec<Item> = []
+    for i in 0..n {
+        rows.push(Item { kind: .Track, id: "$i", uri: "spotify:track:$i", name: "Song number $i", sub: "Some Band", duration_ms: 200_000 })
+    }
+    app.page = Page { key: "liked", title: "Liked songs", items: move rows, loading: false }
+    app
+}
+
+/// Jumping to the end of 2,000 liked songs and back.
+pub fn bench_jump_to_end(mut b: std.perf.Bencher) -> u64 {
+    let app = long_list(2000)
+    let last: u64 = 0
+    while b.step() {
+        let _ = key(mut app, 'G', 0u8)
+        last = app.page.selected
+        let _ = key(mut app, 'g', 0u8)
+    }
+    last
+}
+
+/// The same with a filter on, which has to be matched against every song.
+pub fn bench_jump_to_end_filtered(mut b: std.perf.Bencher) -> u64 {
+    let app = long_list(2000)
+    app.filter = "song 1"
+    let last: u64 = 0
+    while b.step() {
+        let _ = key(mut app, 'G', 0u8)
+        last = app.page.selected
+        let _ = key(mut app, 'g', 0u8)
+    }
+    last
+}

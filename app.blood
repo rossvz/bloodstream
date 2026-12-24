@@ -112,9 +112,9 @@ pub fn toast(mut app: App, text: str) {
     app.toast_until = app.now + 4_000_000_000
 }
 
-/// Moves the selection by one step in `down` direction, skipping headers.
-priv fn step(mut app: App, down: bool) {
-    let rows = visible(app)
+/// Moves the selection by one step in `down` direction, skipping headers. `rows` are the visible
+/// ones, found once by the caller because filtering a long list takes a while.
+priv fn step(mut app: App, rows: Vec<u64>, down: bool) {
     if rows.is_empty() { return }
     // The list may have shrunk under the selection.
     let at: u64 = std.num.min(app.page.selected, rows.len() - 1)
@@ -132,7 +132,8 @@ priv fn step(mut app: App, down: bool) {
 }
 
 priv fn move_by(mut app: App, n: u64, down: bool) {
-    for _ in 0..n { step(mut app, down) }
+    let rows = visible(app)
+    for _ in 0..n { step(mut app, rows, down) }
     load_more(mut app)
 }
 
@@ -141,7 +142,7 @@ pub fn settle_selection(mut app: App) {
     let rows = visible(app)
     if rows.is_empty() { app.page.selected = 0; return }
     if app.page.selected >= rows.len() { app.page.selected = rows.len() - 1 }
-    if app.page.items[rows[app.page.selected]].kind == .Header { step(mut app, true) }
+    if app.page.items[rows[app.page.selected]].kind == .Header { step(mut app, rows, true) }
 }
 
 /// Fetches the next page when the selection nears the end.
@@ -152,8 +153,10 @@ priv fn load_more(mut app: App) {
     app.loads.push(Load { key: app.page.key.clone(), offset: app.page.next })
 }
 
+/// Fetches the page from its start. Replies to earlier requests for more rows no longer fit.
 priv fn request(mut app: App) {
     app.page.loading = true
+    app.page.next = 0
     app.page.error = ""
     app.loads.push(Load { key: app.page.key.clone() })
 }
@@ -164,20 +167,20 @@ priv fn volatile_key(key: str) -> bool { key == "queue" || key == "devices" || k
 
 /// Swaps in the page for `key`, from cache when possible.
 priv fn enter(mut app: App, key: str, title: str, context: str) {
+    // First, because this may be the same page again.
+    remember(mut app, app.page.clone())
     let cached = app.cache.get_view(key).is_some()
-    let page = if app.cache.lookup(key) is .Some(p) { p.clone() } else {
+    app.page = if app.cache.lookup(key) is .Some(p) { p.clone() } else {
         Page { key: key.clone(), title: title.clone(), context: context.clone(), loading: false }
     }
-    let old = std.mem.replace(mut app.page, move page)
-    remember(mut app, move old)
     app.filter = ""
     app.search_due = 0
-    let incomplete = app.page.loading
+    let incomplete = app.page.loading || !app.page.error.is_empty()
     if key != "search:" && (!cached || incomplete || volatile_key(key)) { request(mut app) }
 }
 
 priv fn remember(mut app: App, move page: Page) {
-    if page.key.is_empty() || page.items.is_empty() { return }
+    if page.key.is_empty() || page.items.is_empty() || page.stale { return }
     let key = page.key.clone()
     app.cache.insert(move key, move page)
 }
@@ -193,6 +196,8 @@ pub fn go_tab(mut app: App, tab: u64) {
 }
 
 priv fn open(mut app: App, key: str, title: str, context: str) {
+    // A search still waiting for a pause in the typing would otherwise never run.
+    flush_now(mut app)
     let here = app.page.clone()
     app.back.push(move here)
     app.mode = .Browse
@@ -215,6 +220,8 @@ pub fn search_key(app: App) -> str {
 priv fn query_changed(mut app: App, at_once: bool) {
     let key = search_key(app)
     app.back.clear()
+    // A trailing space, say, does not make a new search.
+    if key == app.page.key && app.page.error.is_empty() { return }
     app.search_due = 0
     // Keep finished results, so deleting back to an earlier query is instant.
     if !app.page.loading && app.page.key != key { remember(mut app, app.page.clone()) }
@@ -222,6 +229,8 @@ priv fn query_changed(mut app: App, at_once: bool) {
         app.page = blank_page("search:")
     } else if app.cache.lookup(key) is .Some(p) {
         app.page = p.clone()
+        // It was left before all of it had arrived.
+        if app.page.loading { request(mut app) }
     } else {
         // Keep the old rows on screen until the new ones arrive.
         app.page.key = key.clone()
@@ -229,6 +238,7 @@ priv fn query_changed(mut app: App, at_once: bool) {
         app.page.loading = true
         app.page.error = ""
         app.page.context = ""
+        app.page.stale = true
         app.search_due = if at_once { app.now } else { app.now + DEBOUNCE_NS }
         if at_once { flush_search(mut app) }
     }
@@ -560,7 +570,10 @@ pub fn paste(mut app: App, text: str) {
     if app.mode == .Search { query_changed(mut app, false) } else { settle_selection(mut app) }
 }
 
+/// Adds a reply to its page. Replies can overtake each other, so rows that do not follow the
+/// ones already here are dropped.
 priv fn fill(mut page: Page, offset: u64, next: u64, move items: Vec<Item>) {
+    if offset != 0 && offset != page.next { return }
     if offset == 0 {
         page.items = move items
     } else {
@@ -568,6 +581,7 @@ priv fn fill(mut page: Page, offset: u64, next: u64, move items: Vec<Item>) {
     }
     page.next = next
     page.loading = false
+    page.stale = false
     page.error = ""
 }
 
@@ -605,6 +619,12 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
                 app.page.loading = false
                 app.page.error = message.clone()
                 app.page.next = 0
+                // The old rows are not results of this search, so they must not be played or cached.
+                if app.page.stale { app.page.items = []; app.page.selected = 0; app.page.stale = false }
+            } else {
+                for page in mut app.back {
+                    if page.key == key { page.loading = false; page.error = message.clone(); page.next = 0 }
+                }
             }
         }
         .Now { playing } => {

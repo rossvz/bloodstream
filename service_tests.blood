@@ -1,0 +1,76 @@
+namespace bloodstream
+
+// Everything bloodstream does to the outside world goes through a service, so these tests swap in
+// a scripted Spotify, a clock that only moves when told to, and a disk that can lose power.
+
+/// Spotify as seen by a login whose token "old" was revoked early: such calls go to `/revoked`.
+priv layer RevokingClient: http.Client needs { http.Client } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        if (req.headers.get("Authorization") ?? "") == "Bearer old" {
+            http.Client.open(http.ClientRequest.get("https://api.test/revoked"))?
+        } else {
+            http.Client.open(req)?
+        }
+    }
+    ..
+}
+
+priv fn stub(path: str, status: u16, body: str) -> http.StubRoute {
+    http.StubRoute.any(http.StubMatch.Exact { path: path.clone() }, http.StubReply.Ok { status, body: std.bytes.of_str(body) })
+}
+
+priv fn test_session(token: str) -> Session {
+    Session {
+        cfg: Config { client_id: "id", dir: "/cfg", api_base: "https://api.test", accounts_base: "https://accounts.test" },
+        tokens: Tokens { access_token: token.clone(), refresh_token: "r1", expires_at: 3600 },
+    }
+}
+
+/// The body of a call made with `token`, or "error STATUS".
+priv fn call_with(token: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session(token))
+    defer close_session(move session)
+    try { call(session, .Get, "/me", "")? } catch { ApiError { status, .. } => "error $status" }
+}
+
+test "a revoked token is replaced, saved and the call repeated" {
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(stub("/revoked", 401, "{}"))
+        .with_route(stub("/api/token", 200, "{\"access_token\": \"new\", \"refresh_token\": \"r2\", \"expires_in\": 3600}"))
+        .with_route(stub("/me", 200, "hello"))
+    provide { http.Client.Stub(move spotify), RevokingClient, std.sys.Clock.Test, std.sys.MemFs } {
+        assert call_with("old") == "hello"
+        assert http.ClientStubCtrl.request_count() == 3
+        let saved = std.sys.Fs.read_text("/cfg/tokens.json")?
+        assert saved.contains("\"new\"") && saved.contains("\"r2\"")
+    }
+}
+
+test "a short rate limit is waited out once, then reported" {
+    let headers = http.ClientHeaders.new()
+    headers.append("Retry-After", "2")?
+    let busy = http.StubReply.Ok { status: 429, headers: move headers }
+    let spotify = http.ClientStubConfig.empty().with_default_reply(move busy)
+    provide { http.Client.Stub(move spotify), std.sys.Clock.Test, std.sys.MemFs } {
+        assert call_with("good") == "error 429"
+        assert http.ClientStubCtrl.request_count() == 2
+        assert std.sys.Clock.TestControl.reading() == 2_000_000_000
+    }
+}
+
+/// The refresh token on disk after the power fails right after a save. `seed` decides what the
+/// disk managed to keep.
+priv fn token_after_power_cut(seed: u64) -> str needs { std.sim.Disk } fails { std.sys.IoError } {
+    provide { std.sys.SimFs } {
+        save_tokens("/cfg", Tokens { access_token: "a1", refresh_token: "r1", expires_at: 1 })?
+        save_tokens("/cfg", Tokens { access_token: "a2", refresh_token: "r2", expires_at: 2 })?
+    }
+    std.sim.Disk.crash(seed)
+    provide { std.sys.SimFs } {
+        if read_json("/cfg/tokens.json") is .Some(v) { jstr(v, "refresh_token") } else { "" }
+    }
+}
+
+test "a power cut never loses the login" (seed: u64) {
+    provide { std.sim.SimDisk } { assert token_after_power_cut(seed)? == "r2" }
+}

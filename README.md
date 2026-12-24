@@ -2,7 +2,7 @@
 
 Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood).
 
-![Liked songs, with the sidebar on the left and the player along the bottom](docs/liked.png)
+![Liked songs, with the sidebar and album artwork on the left and the player along the bottom](docs/liked.png)
 
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
@@ -101,7 +101,7 @@ The cover of the current song sits in the bottom left corner. Kitty and Ghostty 
 
 ### Themes
 
-`t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. Each is one entry in `theme.blood`.
+`t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The dark themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. The light ones are Rosé Pine Dawn, Catppuccin Latte, Tokyo Night Light, Everforest Light and Black on White. Each is one entry in `theme.blood`.
 
 ![The six themes: Catppuccin, Everforest, Gruvbox, Tokyo Night, Nord and Original](docs/themes.png)
 
@@ -134,6 +134,13 @@ The player in `engine/` is a Rust library linked into the program, so build it f
 (cd engine && cargo build --release && cargo test --release)
 blood test
 blood check && blood lint
+```
+
+`fuzz_tests.blood` plays random sessions, `paging_model_tests.blood` checks list loading for every order replies can arrive in, and `service_tests.blood` runs against a scripted Spotify and a disk that loses power. To search more random sessions than the usual run, and to time the list code:
+
+```sh
+blood test --release --seeds 200 'bloodstream.random session: lists stay whole and finish loading'
+blood bench
 ```
 
 End to end without a Spotify account, against the fake server:
