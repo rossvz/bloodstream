@@ -1,0 +1,59 @@
+namespace bloodstream
+
+// Playlist folders. The Web API leaves them out, so the built-in player saves the user's own list
+// (engine/src/lib.rs), and the playlists are arranged by it here.
+
+/// Puts `playlists` in the order and folders of `rootlist`, which has one entry per line:
+/// `playlist ID`, `folder ID NAME`, or `end` to close the last folder. Playlists it does not name
+/// come last, so none goes missing while the list is out of date.
+pub fn arrange(rootlist: str, playlists: Vec<Item>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    let at: Map<str, u64> = Map.new()
+    for i in 0..playlists.len() { at.insert(playlists[i].id.clone(), i) }
+    let placed: Map<str, bool> = Map.new()
+    // Where the folders around the current line are in `out`.
+    let folders: Vec<u64> = []
+    for line in rootlist.split("\n") {
+        let depth = folders.len()
+        if line == "end" {
+            let _ = (try folders.pop()).ok()
+        } else if line.starts_with("folder ") {
+            let rest: str = line[7..].clone()
+            let space = (try rest.find(" ")).ok() ?? rest.len()
+            let name: str = if space < rest.len() { rest[space + 1..].clone() } else { "" }
+            folders.push(out.len())
+            out.push(Item {
+                kind: .Folder,
+                id: rest[0..space].clone(),
+                name: if name.trim().is_empty() { "Untitled folder" } else { move name },
+                depth,
+            })
+        } else if line.starts_with("playlist ") {
+            let id: str = line[9..].clone()
+            if at.lookup(id) is .Some(i) {
+                let item = playlists[i].clone()
+                item.depth = depth
+                out.push(move item)
+                placed.insert(move id, true)
+            }
+        }
+    }
+    count_playlists(mut out)
+    for item in playlists {
+        if placed.get_view(item.id).is_none() { out.push(item.clone()) }
+    }
+    out
+}
+
+/// Notes on each folder how many playlists it holds, counting those in folders inside it.
+priv fn count_playlists(mut rows: Vec<Item>) {
+    for i in 0..rows.len() {
+        if rows[i].kind != .Folder { continue }
+        let count: u64 = 0
+        for k in i + 1..rows.len() {
+            if rows[k].depth <= rows[i].depth { break }
+            if rows[k].kind == .Playlist { count += 1 }
+        }
+        rows[i].sub = if count == 1 { "1 playlist" } else { "$count playlists" }
+    }
+}

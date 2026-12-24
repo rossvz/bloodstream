@@ -1,0 +1,121 @@
+namespace bloodstream
+
+priv const ROOTLIST: str = "playlist a
+folder f1 Road trip
+playlist b
+folder f2 Deep
+playlist c
+end
+end
+playlist gone
+playlist d
+";
+
+priv fn mixes(ids: Vec<str>) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for id in ids { out.push(Item { kind: .Playlist, id: id.clone(), uri: "spotify:playlist:$id", name: "Mix $id" }) }
+    out
+}
+
+/// The ids of the visible rows.
+priv fn seen(app: App) -> str {
+    let out = ""
+    for i in visible(app) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(app.page.items[i].id)
+    }
+    out
+}
+
+priv fn in_folders() -> App {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "playlists", arrange(ROOTLIST, mixes(["new", "d", "c", "b", "a"])))
+    app
+}
+
+test "playlists follow Spotify's order and folders" {
+    let rows = arrange(ROOTLIST, mixes(["new", "d", "c", "b", "a"]))
+    let text = ""
+    for r in rows { text.push("${r.id}${r.depth} ") }
+    assert text == "a0 f10 b1 f21 c2 d0 new0 "
+    assert rows[1].name == "Road trip" && rows[1].sub == "2 playlists"
+    assert rows[3].sub == "1 playlist"
+}
+
+test "a damaged folder list loses no playlist" {
+    let rows = arrange("end\nend\nfolder\nfolder x\nplaylist \nplaylist a\n", mixes(["a", "b"]))
+    assert rows.len() == 3
+    assert rows[0].name == "Untitled folder"
+    assert rows[2].id == "b" && rows[2].depth == 0
+}
+
+test "folders open, close and lead back out" {
+    let app = in_folders()
+    assert seen(app) == "a f1 d new"
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert seen(app) == "a f1 b f2 d new"
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert seen(app) == "a f1 b f2 c d new"
+    // Opening a playlist and coming back keeps the folders as they were.
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.page.key == "playlist:c"
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert seen(app) == "a f1 b f2 c d new" && app.page.selected == 4
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert seen(app) == "a f1 b f2 d new" && app.page.selected == 3
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert seen(app) == "a f1 d new" && app.page.selected == 1
+}
+
+test "the filter looks inside closed folders" {
+    let app = in_folders()
+    let _ = key(mut app, 'f', 0u8)
+    type_text(mut app, "mix c")
+    assert seen(app) == "c"
+    for _ in 0..5 { let _ = key(mut app, terminal.KEY_BACKSPACE, 0u8) }
+    type_text(mut app, "deep")
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    // Opening the folder shows it in place, with the folder around it open too.
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert seen(app) == "a f1 b f2 c d new" && app.page.selected == 3
+}
+
+test "folders that arrive late keep the selection" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "playlists", mixes(["new", "d", "a"]))
+    let _ = key(mut app, 'j', 0u8)
+    app.loads.clear()
+    let _ = receive(mut app, .FoldersChanged)
+    assert app.loads.len() == 1 && app.loads[0].key == "playlists"
+    loaded(mut app, "playlists", arrange(ROOTLIST, mixes(["new", "d", "a"])))
+    assert current(app) is .Some(i) && app.page.items[i].id == "d"
+}
+
+/// A reply with one playlist.
+priv fn one_mix(id: str, next: str) -> str {
+    "{\"items\": [{\"type\": \"playlist\", \"id\": \"$id\", \"uri\": \"spotify:playlist:$id\", \"name\": \"$id\"}], \"next\": $next}"
+}
+
+priv fn page_stub(target: str, body: str) -> http.StubRoute {
+    http.StubRoute.any(http.StubMatch.Target { target: target.clone() }, http.StubReply.Ok { status: 200, body: std.bytes.of_str(body) })
+}
+
+test "every page is fetched before the folders are filled" {
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(page_stub("/me/playlists?limit=50&offset=0", one_mix("c", "\"more\"")))
+        .with_route(page_stub("/me/playlists?limit=50&offset=50", one_mix("a", "null")))
+    provide { http.Client.Stub(move spotify), std.sys.Clock.Test, std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cfg/engine")?
+        std.sys.Fs.write("/cfg/engine/rootlist", std.bytes.of_str(ROOTLIST))?
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session("good"))
+        defer close_session(move session)
+        let msg = fetch(session, Load { key: "playlists" })
+        assert msg is .Loaded { items, next, .. } && next == 0 && items.len() == 4 && items[0].id == "a" && items[3].id == "c"
+    }
+}

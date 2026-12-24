@@ -2,7 +2,7 @@ namespace bloodstream
 
 /// What a list row stands for. A `Link` opens the list whose key is its `id`.
 @derive(Copy, Eq)
-pub enum Kind { Header, Track, Episode, Artist, Album, Playlist, Device, Link }
+pub enum Kind { Header, Track, Episode, Artist, Album, Playlist, Folder, Device, Link }
 
 /// One row in any list. A single shape for every Spotify object keeps one list widget.
 pub struct Item {
@@ -13,6 +13,8 @@ pub struct Item {
     sub: str = "",
     info: str = "",
     duration_ms: u64 = 0,
+    /// How many playlist folders the row is in.
+    depth: u64 = 0,
 }
 
 /// A screen of items. `key` says how to load it (see `route`).
@@ -84,6 +86,8 @@ pub enum Msg {
     Failed { key: str, message: str },
     Now { playing: Playing },
     Covered { cover: Cover },
+    /// The playlist folders changed in Spotify.
+    FoldersChanged,
     Toast { text: str },
     Click { target: Target },
 }

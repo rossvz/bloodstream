@@ -58,6 +58,8 @@ pub struct App {
     save_theme: bool = false,
     /// Rows the list had on the last draw.
     height: u64 = 24,
+    /// Ids of the playlist folders that are open.
+    open_folders: Map<str, bool>,
     loads: Vec<Load> = [],
     commands: Vec<Command> = [],
 }
@@ -82,16 +84,21 @@ priv fn title_for(key: str) -> str {
 }
 
 pub fn App.new() -> App {
-    App { page: blank_page("search:"), cache: Map.new() }
+    App { page: blank_page("search:"), cache: Map.new(), open_folders: Map.new() }
 }
 
-/// Indexes of the rows that pass the local filter.
+/// Indexes of the rows that pass the local filter. The filter also finds rows in closed folders.
 pub fn visible(app: App) -> Vec<u64> {
     let out: Vec<u64> = []
     let m = fuzzy.Matcher.new(.Smart)
     let needle = std.bytes.of_str(app.filter)
+    // Rows deeper than this are in a closed folder.
+    let shown: Option<u64> = .None
     for i in 0..app.page.items.len() {
         if app.filter.is_empty() {
+            let depth = app.page.items[i].depth
+            if shown is .Some(d) && depth > d { continue }
+            shown = if app.page.items[i].kind == .Folder && !is_open(app, app.page.items[i].id) { .Some(depth) } else { .None }
             out.push(i)
         } else if app.page.items[i].kind != .Header {
             let hay = "${app.page.items[i].name} ${app.page.items[i].sub}"
@@ -100,6 +107,51 @@ pub fn visible(app: App) -> Vec<u64> {
         }
     }
     out
+}
+
+pub fn is_open(app: App, folder: str) -> bool { app.open_folders.get_view(folder).is_some() }
+
+/// Selects the row of `page.items[i]`, if it is visible.
+priv fn select(mut app: App, i: u64) {
+    let rows = visible(app)
+    for at in 0..rows.len() {
+        if rows[at] == i { app.page.selected = at; return }
+    }
+}
+
+/// Opens or closes a folder. A folder found with the filter opens in the whole list.
+priv fn toggle_folder(mut app: App, i: u64) {
+    let id = app.page.items[i].id.clone()
+    if is_open(app, id) && app.filter.is_empty() {
+        let _ = app.open_folders.remove(id)
+    } else {
+        app.filter = ""
+        open_around(mut app, i)
+        app.open_folders.insert(move id, true)
+    }
+    select(mut app, i)
+}
+
+/// The folder that holds `page.items[i]`.
+priv fn folder_of(app: App, i: u64) -> Option<u64> {
+    let depth = app.page.items[i].depth
+    if depth == 0 { return .None }
+    let at = i
+    while at > 0 {
+        at -= 1
+        if app.page.items[at].kind == .Folder && app.page.items[at].depth < depth { return .Some(at) }
+    }
+    .None
+}
+
+/// Opens every folder around `page.items[i]`.
+priv fn open_around(mut app: App, i: u64) {
+    let at = i
+    while folder_of(app, at) is .Some(up) {
+        let id = app.page.items[up].id.clone()
+        app.open_folders.insert(move id, true)
+        at = up
+    }
 }
 
 /// The selected row's index in `page.items`.
@@ -217,6 +269,8 @@ priv fn open(mut app: App, key: str, title: str, context: str) {
 
 priv fn go_back(mut app: App) {
     if !app.filter.is_empty() { app.filter = ""; settle_selection(mut app); return }
+    // Inside a folder, back closes it.
+    if current(app) is .Some(i) && folder_of(app, i) is .Some(up) { toggle_folder(mut app, up); return }
     let .Some(prev) = (try app.back.pop()).ok() else { return }
     let old = std.mem.replace(mut app.page, move prev)
     remember(mut app, move old)
@@ -331,6 +385,7 @@ priv fn activate(mut app: App) {
             app.commands.push(Command.Transfer { device_id: id.clone(), name: name.clone() })
             toast(mut app, "Switching to $name")
         }
+        .Folder => toggle_folder(mut app, i)
         .Header => ()
     }
 }
@@ -350,7 +405,7 @@ priv fn play_context(mut app: App) {
 priv fn on_item(mut app: App, what: u32) {
     let .Some(i) = current(app) else { return }
     let kind = app.page.items[i].kind
-    if kind == .Device || kind == .Link { return }
+    if kind == .Device || kind == .Link || kind == .Folder { return }
     let uri = app.page.items[i].uri.clone()
     let name = app.page.items[i].name.clone()
     if what == 'a' {
@@ -586,7 +641,14 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
         .Loaded { key, offset, next, items } => {
             // A reply for a page no longer shown only updates the cache or the back stack.
             if app.page.key == key {
+                // Folders can move the selected row when they arrive or change.
+                let was = if offset == 0 && key == "playlists" && current(app) is .Some(i) { app.page.items[i].id.clone() } else { "" }
                 fill(mut app.page, offset, next, move items)
+                if !was.is_empty() {
+                    for i in 0..app.page.items.len() {
+                        if app.page.items[i].id == was { select(mut app, i); break }
+                    }
+                }
                 if offset == 0 && app.page.selected >= app.page.items.len() { app.page.selected = 0 }
                 settle_selection(mut app)
                 if app.mode == .Search { app.page.selected = 0 }
@@ -637,6 +699,8 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
                 app.cover_id += 1
             }
         }
+        // The rows on screen stay until the new ones arrive.
+        .FoldersChanged => app.loads.push(Load { key: "playlists" }),
         .Toast { text } => toast(mut app, text),
         .Click { target } => click(mut app, target),
     }

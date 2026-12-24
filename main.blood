@@ -87,6 +87,8 @@ priv fn run(args: Vec<str>) -> u8 needs { http.Client, std.sys.Clock, std.sys.En
         if std.sys.Fs.exists("$dir/tokens.json")? { std.sys.Fs.remove("$dir/tokens.json")? }
         let player = "$dir/engine/credentials.json"
         if std.sys.Fs.exists(player)? { std.sys.Fs.remove(player)? }
+        let folders = "$dir/engine/rootlist"
+        if std.sys.Fs.exists(folders)? { std.sys.Fs.remove(folders)? }
         say("Logged out.")
         return 0
     }

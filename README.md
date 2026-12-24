@@ -100,6 +100,10 @@ The mouse works too: scroll, click to select, click again to open, click a view,
 
 Spotify gives personal apps no charts, recommendations or editorial playlists. Discover is built from what is left: albums released in the last two weeks, your top artists of the last four weeks, and playlists made by listeners, by genre or for what is trending. Each row is one entry in `discover.blood`.
 
+### Playlist folders
+
+Playlists keep the order and folders you gave them in Spotify. `Enter` opens or closes a folder, `Esc` inside one closes it, and `f` also finds playlists in closed folders. Spotify's Web API leaves folders out, so they come from the built-in player: they need its login, appear a few seconds after the first start, and follow changes within two minutes. Without it the list is flat.
+
 ### Album artwork
 
 The cover of the current song sits in the bottom left corner. Kitty and Ghostty show the real picture. Other terminals draw it with colored blocks, and so does tmux. It needs a window at least 72 columns wide and 20 rows high, and grows with the height.
