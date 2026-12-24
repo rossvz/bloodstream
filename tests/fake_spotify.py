@@ -26,7 +26,8 @@ def shown():
 
 def track(i, name=None):
     return {"type": "track", "id": f"t{i}", "uri": f"spotify:track:t{i}", "name": name or f"Song {i:03d}",
-            "duration_ms": 180000 + i * 1000, "artists": [{"name": "Fake Artist"}], "album": {"name": "Fake Album"}}
+            "duration_ms": 180000 + i * 1000, "artists": [{"name": "Fake Artist"}], "album": {"name": "Fake Album", "images": [
+                {"url": f"http://127.0.0.1:{sys.argv[1]}/cover/{i}", "width": 300, "height": 300}]}}
 
 def album(i):
     return {"type": "album", "id": f"al{i}", "uri": f"spotify:album:al{i}", "name": f"Album {i}",
@@ -69,6 +70,15 @@ class H(BaseHTTPRequestHandler):
         if p == "/test/open":
             devices["mac1"] = "Test Mac"
             return self.reply(204)
+        if p.startswith("/cover/"):
+            # A gradient that differs by track, as a PPM picture.
+            blue = int(p[7:]) * 60 % 256
+            data = b"P6 300 300 255\n" + bytes(c for y in range(300) for x in range(300) for c in (x * 255 // 299, y * 255 // 299, blue))
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         if p == "/authorize":
             code = f"code{len(challenges)}"
             challenges[code] = q["code_challenge"][0]

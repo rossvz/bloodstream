@@ -128,6 +128,11 @@ pub fn parse_playing(v: std.json.Value) -> Playing {
             p.uri = item.uri.clone()
             p.duration_ms = item.duration_ms
         }
+        // Songs have it on the album, episodes on themselves or the show.
+        p.cover = pick_image(x)
+        for part in ["album", "show"] {
+            if p.cover.is_empty() { if x.get_view(part) is .Some(y) { p.cover = pick_image(y) } }
+        }
     }
     p
 }

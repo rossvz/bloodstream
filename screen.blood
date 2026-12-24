@@ -48,9 +48,17 @@ priv struct Frame {
     player: u64,
     /// Rows left for the list.
     list: u64,
+    /// Rows of the album cover at the bottom of the sidebar, or 0.
+    cover: u64,
+    /// A small cover beside the player, when the sidebar has no room.
+    thumb: bool,
 }
 
 priv const SIDEBAR: u64 = 24u64;
+/// Rows of the sidebar taken by the views, the space around them and the player.
+priv const NAV_ROWS: u64 = 23u64;
+/// The cover as wide as the sidebar's text. A cell is about twice as tall as wide.
+priv const COVER_ROWS: u64 = 9u64;
 
 priv fn frame(app: App, width: u64, height: u64) -> Frame {
     let roomy = height >= 20
@@ -62,7 +70,10 @@ priv fn frame(app: App, width: u64, height: u64) -> Frame {
     // The views, when there is no sidebar to hold them.
     if !sidebar { used += if roomy { 2 } else { 1 } }
     used += if search { if roomy { 6 } else { 2 } } else { if roomy { 2 } else { 1 } }
-    Frame { width, roomy, sidebar, search, player, list: if height > used { height - used } else { 1 } }
+    let art = roomy && sidebar && app.cover_mode != .None && app.playing.active && !app.playing.cover.is_empty()
+    let room = if height > NAV_ROWS { std.num.min(height - NAV_ROWS, COVER_ROWS) } else { 0 }
+    let cover: u64 = if art && room >= 6 { room } else { 0 }
+    Frame { width, roomy, sidebar, search, player, cover, thumb: art && cover == 0, list: if height > used { height - used } else { 1 } }
 }
 
 priv fn press(target: Target) -> Msg { Msg.Click { target } }
@@ -85,9 +96,11 @@ priv fn nav_item(app: App, mut v: tui.View<Msg>, p: Palette, at: u64) {
     v.on_click(press(Target.Tab { at }))
 }
 
-priv fn draw_sidebar(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
+priv fn draw_sidebar(mut app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
     let pad: u8 = if f.roomy { 1 } else { 0 }
-    v.col(tui.Box { width: .Fixed(SIDEBAR.to_u16()), height: .Fill, background: p.panel, padding: .xy(1u8, pad), clip: true }) { mut v =>
+    // The player's own margin follows the cover.
+    let below: u8 = if f.cover > 0 { 0 } else { pad }
+    v.col(tui.Box { width: .Fixed(SIDEBAR.to_u16()), height: .Fill, background: p.panel, padding: tui.Insets { top: pad, right: 1, bottom: below, left: 1 }, clip: true }) { mut v =>
         if f.roomy {
             v.text("  bloodstream", .{ bold: true, foreground: p.text })
             blank(mut v, 1)
@@ -110,6 +123,40 @@ priv fn draw_sidebar(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
                 v.text("?", .{ foreground: p.muted })
             }
             v.on_click(press(.Help))
+        }
+        if f.cover > 0 {
+            blank(mut v, 1)
+            v.row(tui.Box { width: .Fill, padding: .x(2u8) }) { mut v => draw_cover(mut app, mut v, p, f.cover) }
+        }
+    }
+}
+
+/// The album cover, `rows` high and square.
+priv fn draw_cover(mut app: App, mut v: tui.View<Msg>, p: Palette, rows: u64) {
+    let cols = rows * 2
+    app.cover_cols = cols
+    app.cover_rows = rows
+    let empty = app.cover.rgb.is_empty()
+    // The help dialog dims colors, which would change which picture the placeholders mean.
+    let picture = app.cover_mode == .Picture && app.dialog != .Help
+    let mode: CoverMode = if app.cover_mode == .Picture { .Quadrants } else { app.cover_mode }
+    // A picture is not always exactly as tall as its cells, so nothing is painted behind it.
+    let behind = if picture && !empty { p.panel } else { p.surface }
+    v.col(tui.Box { width: .Fixed(cols.to_u16()), height: .Fixed(rows.to_u16()), background: behind, clip: true }) { mut v =>
+        if empty { return }
+        for row in 0..rows {
+            if picture {
+                v.text(picture_row(row, cols), .{ foreground: picture_color(app.cover_id) })
+            } else {
+                v.rich { mut v =>
+                    for col in 0..cols {
+                        let cell = cover_cell(app.cover, mode, col, row, cols, rows)
+                        let s = ""
+                        push_scalar(mut s, cell.scalar)
+                        v.span(s, .{ foreground: cell.ink, background: cell.ground })
+                    }
+                }
+            }
         }
     }
 }
@@ -505,7 +552,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
     app.sidebar = f.sidebar
     v.col(tui.Box { width: .Fill, height: .Fill, background: p.base, clip: true }) { mut v =>
         v.row(tui.Box { width: .Fill, height: .Fill }) { mut v =>
-            if f.sidebar { draw_sidebar(app, mut v, p, f) }
+            if f.sidebar { draw_sidebar(mut app, mut v, p, f) }
             let pad: u8 = if f.roomy { 1 } else { 0 }
             v.col(tui.Box { width: .Fill, height: .Fill, padding: .xy(if f.width >= 40 { 2u8 } else { 0u8 }, pad), clip: true }) { mut v =>
                 if !f.sidebar {
@@ -516,7 +563,14 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
                 draw_list(mut app, mut v, p, f)
             }
         }
-        draw_player(app, mut v, p, f)
+        if f.thumb {
+            v.row(tui.Box { width: .Fill }) { mut v =>
+                draw_cover(mut app, mut v, p, f.player)
+                draw_player(app, mut v, p, Frame { width: f.width - f.player * 2, ..f })
+            }
+        } else {
+            draw_player(app, mut v, p, f)
+        }
     }
     match app.dialog {
         .None => (),

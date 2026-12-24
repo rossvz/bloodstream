@@ -1,0 +1,201 @@
+namespace bloodstream
+
+// Album covers. Terminals with Kitty's graphics protocol show the picture itself; others get it
+// as block characters, each with two colors.
+
+/// How this terminal can show a cover.
+@derive(Copy, Eq)
+pub enum CoverMode {
+    None,
+    /// Two by two dots in a cell.
+    Quadrants,
+    /// Two by four dots in a cell.
+    Octants,
+    /// The picture, through Kitty's graphics protocol.
+    Picture,
+}
+
+/// A decoded cover, three bytes per pixel. Without pixels, the song's cover could not be loaded.
+pub struct Cover {
+    url: str = "",
+    width: u64 = 0,
+    height: u64 = 0,
+    rgb: Vec<u8> = [],
+}
+
+/// The picture the terminal holds, and the size it was placed at.
+@derive(Copy, Eq)
+pub struct Shown { id: u64 = 0, cols: u64 = 0, rows: u64 = 0 }
+
+/// Covers are fetched at about 300 pixels a side; anything much larger is not a cover.
+priv const MAX_BYTES: u64 = 2_000_000u64;
+priv const MAX_PIXELS: u64 = 1_000_000u64;
+
+/// `term` is the TERM variable. Kitty names itself only there, and it also survives SSH.
+pub fn cover_mode(caps: terminal.Caps, term: str) -> CoverMode {
+    if caps.glyphs == .Ascii || caps.color == .Mono || caps.color == .C16 { return .None }
+    // Multiplexers do not pass pictures on.
+    let places_pictures = term == "xterm-kitty" || term == "xterm-ghostty" || caps.kind == .Kitty || caps.kind == .Ghostty
+    if places_pictures && caps.mux == .None && caps.color == .Truecolor { return .Picture }
+    if caps.glyphs == .Octant { .Octants } else { .Quadrants }
+}
+
+/// The smallest of Spotify's `images` that is at least 300 pixels wide, else the largest.
+pub fn pick_image(v: std.json.Value) -> str {
+    let .Some(images) = v.get_view("images") else { return "" }
+    let url = ""
+    let best: u64 = 0
+    for i in 0..images.len() {
+        if images.at_view(i) is .Some(one) {
+            let width = jnum(one, "width")
+            let better = if best >= 300 { width >= 300 && width < best } else { width > best }
+            if url.is_empty() || better {
+                url = jstr(one, "url")
+                best = width
+            }
+        }
+    }
+    url
+}
+
+priv fn decode_cover(url: str, bytes: [u8]) -> Cover fails { image.Error } {
+    let picture = image.decode(bytes, image.Caps { max_pixels: MAX_PIXELS })?
+    let rgb = Vec.with_capacity<u8>(picture.pixels.len() / 4 * 3)
+    for i in 0..picture.pixels.len() / 4 {
+        rgb.push(picture.pixels[i * 4])
+        rgb.push(picture.pixels[i * 4 + 1])
+        rgb.push(picture.pixels[i * 4 + 2])
+    }
+    Cover { url: url.clone(), width: picture.w.to_u64(), height: picture.h.to_u64(), rgb: move rgb }
+}
+
+/// Downloads a cover. The image host is not Spotify's API, so the login is not sent.
+pub fn fetch_cover(url: str) -> Cover needs { http.Client } {
+    let none = Cover { url: url.clone() }
+    // The tests' stand-in for Spotify runs on this machine, without TLS.
+    if !url.starts_with("https://") && !url.starts_with("http://127.0.0.1:") { return none }
+    let request = http.ClientRequest.new(.Get, url)
+        .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 10_000, total_ms: 20_000, idle_ms: 10_000 })
+        .with_max_response_bytes(MAX_BYTES)
+    try {
+        let reply = http.Client.execute(request)?
+        if reply.status != 200 { return none }
+        decode_cover(url, reply.bytes())?
+    } catch {
+        _ => none
+    }
+}
+
+/// The mean color of a part of the cover: column `x` of `cols` and row `y` of `rows`.
+priv fn sample(c: Cover, x: u64, y: u64, cols: u64, rows: u64) -> (u64, u64, u64) {
+    let (x0, y0) = (x * c.width / cols, y * c.height / rows)
+    let x1 = std.num.max((x + 1) * c.width / cols, x0 + 1)
+    let y1 = std.num.max((y + 1) * c.height / rows, y0 + 1)
+    let (r, g, b): (u64, u64, u64) = (0, 0, 0)
+    for py in y0..y1 {
+        for px in x0..x1 {
+            let at = (py * c.width + px) * 3
+            r += c.rgb[at].to_u64()
+            g += c.rgb[at + 1].to_u64()
+            b += c.rgb[at + 2].to_u64()
+        }
+    }
+    let n = (x1 - x0) * (y1 - y0)
+    (r / n, g / n, b / n)
+}
+
+priv fn squared(p: u64, q: u64) -> u64 { if p > q { (p - q) * (p - q) } else { (q - p) * (q - p) } }
+
+/// How different two colors look, roughly.
+priv fn apart(a: (u64, u64, u64), b: (u64, u64, u64)) -> u64 {
+    let (ar, ag, ab) = a
+    let (br, bg, bb) = b
+    squared(ar, br) * 3 + squared(ag, bg) * 6 + squared(ab, bb)
+}
+
+/// A character with its ink and background.
+@derive(Copy)
+pub struct Dots { scalar: u32, ink: tui.Color, ground: tui.Color }
+
+priv fn mean(sums: [u64; 8], at: u64) -> tui.Color {
+    let n = std.num.max(sums[at + 3], 1)
+    tui.Color.rgb((sums[at] / n).to_u8(), (sums[at + 1] / n).to_u8(), (sums[at + 2] / n).to_u8())
+}
+
+/// Draws one cell of a cover shown on `cols` by `rows` cells. The two dots that differ most
+/// split the cell's dots into two groups, each drawn in its mean color.
+pub fn cover_cell(c: Cover, mode: CoverMode, col: u64, row: u64, cols: u64, rows: u64) -> Dots {
+    let tall: u64 = if mode == .Quadrants { 2 } else { 4 }
+    let dots: Vec<(u64, u64, u64)> = []
+    for y in 0..tall {
+        for x in 0u64..2u64 { dots.push(sample(c, col * 2 + x, row * tall + y, cols * 2, rows * tall)) }
+    }
+    let (first, second, most): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..dots.len() {
+        for j in i + 1..dots.len() {
+            let d = apart(dots[i], dots[j])
+            if d > most { first = i; second = j; most = d }
+        }
+    }
+    let mask: u8 = 0
+    let sums: [u64; 8] = [0, 0, 0, 0, 0, 0, 0, 0]
+    for i in 0..dots.len() {
+        let inked = apart(dots[i], dots[second]) < apart(dots[i], dots[first])
+        let (r, g, b) = dots[i]
+        let at: u64 = if inked { 4 } else { 0 }
+        sums[at] += r
+        sums[at + 1] += g
+        sums[at + 2] += b
+        sums[at + 3] += 1
+        if inked {
+            // A quadrant covers two of an octant's four rows.
+            if tall == 4 { mask = mask | (1u8 << i.to_u8()) }
+            else { mask = mask | (5u8 << (i % 2 + i / 2 * 4).to_u8()) }
+        }
+    }
+    let scalar = if tall == 4 { terminal.octant_char(mask) } else { terminal.quadrant_char(mask) }
+    Dots { scalar, ink: mean(sums, 4), ground: mean(sums, 0) }
+}
+
+/// Kitty's marks for rows and columns 0 to 23, which follow a picture's placeholder character.
+priv const MARKS: [u32; 24] = [
+    0x305, 0x30d, 0x30e, 0x310, 0x312, 0x33d, 0x33e, 0x33f, 0x346, 0x34a, 0x34b, 0x34c,
+    0x350, 0x351, 0x352, 0x357, 0x35b, 0x363, 0x364, 0x365, 0x366, 0x367, 0x368, 0x369,
+];
+
+/// The characters that stand for one row of a picture. Their color says which picture.
+pub fn picture_row(row: u64, cols: u64) -> str {
+    let out = ""
+    for col in 0..cols {
+        push_scalar(mut out, 0x10eeee)
+        push_scalar(mut out, MARKS[row])
+        push_scalar(mut out, MARKS[col])
+    }
+    out
+}
+
+/// The picture's number, as the color its placeholders are drawn in.
+pub fn picture_color(id: u64) -> tui.Color { tui.Color.hex((0xb10000 + id % 0xffff).to_u32()) }
+
+priv fn picture_id(id: u64) -> u64 { 0xb10000 + id % 0xffff }
+
+/// Sends a cover to the terminal, to be shown wherever its placeholders are, `cols` by `rows`.
+pub fn send_picture(c: Cover, id: u64, cols: u64, rows: u64) -> str {
+    let data = std.enc.base64_str(c.rgb.view_of(), .Standard)
+    let out = ""
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + 4096, data.len())
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        out.push("\u{1b}_G")
+        if at == 0 { out.push("a=T,U=1,q=2,f=24,i=${picture_id(id)},s=${c.width},v=${c.height},c=$cols,r=$rows,") }
+        out.push("m=$more;")
+        out.push(data[at..end])
+        out.push("\u{1b}\\")
+        at = end
+    }
+    out
+}
+
+/// Frees a picture in the terminal.
+pub fn drop_picture(id: u64) -> str { "\u{1b}_Ga=d,d=I,q=2,i=${picture_id(id)}\u{1b}\\" }

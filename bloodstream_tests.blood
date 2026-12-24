@@ -335,3 +335,56 @@ test "everything that can start music counts as starting playback" {
     assert !starts_playback(.Pause)
     assert !starts_playback(.Claim)
 }
+
+test "the cover is the smallest one that is large enough" {
+    let v = json(r#"{"images": [{"url": "big", "width": 640}, {"url": "mid", "width": 300}, {"url": "small", "width": 64}]}"#)
+    assert pick_image(v) == "mid"
+    assert pick_image(json(r#"{"images": [{"url": "small", "width": 64}, {"url": "less", "width": 160}]}"#)) == "less"
+    assert pick_image(json("{}")) == ""
+}
+
+test "a cell of a cover keeps its two colors" {
+    // Black on the left, white on the right.
+    let c = Cover { url: "u", width: 2, height: 1, rgb: [0u8, 0u8, 0u8, 255u8, 255u8, 255u8] }
+    for mode in [CoverMode.Quadrants, CoverMode.Octants] {
+        let cell = cover_cell(c, mode, 0, 0, 1, 1)
+        assert cell.scalar == '▐'
+        assert cell.ink == tui.Color.rgb(255u8, 255u8, 255u8)
+        assert cell.ground == tui.Color.rgb(0u8, 0u8, 0u8)
+    }
+}
+
+test "a cover is fetched once per album and late ones are dropped" {
+    let app = App.new()
+    app.cover_mode = .Quadrants
+    let _ = receive(mut app, Msg.Now { playing: Playing { active: true, cover: "a" } })
+    let _ = receive(mut app, Msg.Now { playing: Playing { active: true, cover: "a" } })
+    assert app.loads.len() == 1 && app.loads[0].key == "cover:a"
+    let _ = receive(mut app, Msg.Now { playing: Playing { active: true, cover: "b" } })
+    let _ = receive(mut app, Msg.Covered { cover: Cover { url: "a" } })
+    assert app.cover.url == ""
+    let _ = receive(mut app, Msg.Covered { cover: Cover { url: "b" } })
+    assert app.cover.url == "b"
+}
+
+test "a picture is sent in chunks the terminal accepts" {
+    let rgb: Vec<u8> = []
+    for _ in 0u64..30_000u64 { rgb.push(7u8) }
+    let out = send_picture(Cover { url: "u", width: 100, height: 100, rgb: move rgb }, 1, 18, 9)
+    assert out.contains("s=100,v=100,c=18,r=9,m=1;")
+    assert out.contains("_Gm=0;")
+    // Forty thousand characters take ten chunks.
+    assert out.split("_G").len() == 11
+}
+
+priv fn mode_in(term: str, program: Option<str>) -> CoverMode {
+    cover_mode(terminal.caps_for(term, "truecolor", .None, program), term)
+}
+
+test "covers are pictures only where the terminal can place them" {
+    assert mode_in("xterm-kitty", .None) == .Picture
+    assert mode_in("xterm-ghostty", .Some("ghostty")) == .Picture
+    assert mode_in("xterm-256color", .Some("iTerm.app")) == .Quadrants
+    assert mode_in("screen-256color", .None) == .Quadrants
+    assert mode_in("dumb", .None) == .None
+}

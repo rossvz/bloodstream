@@ -94,6 +94,10 @@ The mouse works too: scroll, click to select, click again to open, click a view,
 
 ![Search results grouped into songs, artists, albums and playlists](docs/search.png)
 
+### Album artwork
+
+The cover of the current song sits in the bottom left corner. Kitty and Ghostty show the real picture. Other terminals draw it with colored blocks, and so does tmux. It needs a window at least 72 columns wide and 20 rows high, and grows with the height.
+
 ### Themes
 
 `t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. Each is one entry in `theme.blood`.
