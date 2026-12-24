@@ -5,6 +5,8 @@ pub struct Config {
     client_id: str = "",
     client_secret: str = "",
     port: u64 = 8888,
+    /// Spotify's name for this computer, when it differs from the computer's own.
+    device: str = "",
     /// Where the config and login are kept, resolved once at startup.
     dir: str = "",
     api_base: str = "https://api.spotify.com/v1",
@@ -45,11 +47,13 @@ pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { AppErro
     if read_json("$dir/config.json") is .Some(v) {
         cfg.client_id = jstr(v, "client_id")
         cfg.client_secret = jstr(v, "client_secret")
+        cfg.device = jstr(v, "device")
         let port = jnum(v, "port")
         if port > 0 && port < 65536 { cfg.port = port }
     }
     if std.sys.Env.var_non_empty("BLOODSTREAM_CLIENT_ID") is .Some(x) { cfg.client_id = x }
     if std.sys.Env.var_non_empty("BLOODSTREAM_CLIENT_SECRET") is .Some(x) { cfg.client_secret = x }
+    if std.sys.Env.var_non_empty("BLOODSTREAM_DEVICE") is .Some(x) { cfg.device = x }
     if std.sys.Env.var_non_empty("BLOODSTREAM_API_BASE") is .Some(x) {
         if is_loopback_base(x) { cfg.api_base = x }
     }
@@ -84,6 +88,10 @@ pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { AppErr
     json_field(mut out, "client_id", cfg.client_id)
     out.push(", ")
     json_field(mut out, "client_secret", cfg.client_secret)
+    if !cfg.device.is_empty() {
+        out.push(", ")
+        json_field(mut out, "device", cfg.device)
+    }
     out.push(", \"port\": ${cfg.port}}\n")
     write_private("$dir/config.json", out)?
 }

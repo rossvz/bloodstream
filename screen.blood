@@ -100,6 +100,10 @@ priv fn draw_sidebar(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
         }
         v.spacer(.Fill, .Fill)
         if f.roomy {
+            v.row_keyed("themes", tui.Box { width: .Fill, padding: .x(2u8), hover_background: p.surface }) { mut v =>
+                v.text("Theme", .{ width: .Fill, foreground: p.muted })
+            }
+            v.on_click(press(.ThemePicker))
             v.row_keyed("help", tui.Box { width: .Fill, padding: .x(2u8), hover_background: p.surface }) { mut v =>
                 v.text("Help", .{ width: .Fill, foreground: p.muted })
                 v.text("?", .{ foreground: p.muted })
@@ -113,8 +117,13 @@ priv fn draw_sidebar(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
 priv fn draw_tabs(app: App, mut v: tui.View<Msg>, p: Palette) {
     v.row(tui.Box { width: .Fill, gap: 2u8, clip: true }) { mut v =>
         // Start late enough that the current view is on screen.
-        let first: u64 = if v.width() < 70 && app.tab > 2 { app.tab - 2 } else { 0 }
+        let first: u64 = if v.width() < 72 && app.tab > 2 { app.tab - 2 } else { 0 }
+        let room = v.width().to_u64()
+        // The margins and gaps around the names.
+        let used: u64 = 6
         for at in first..8u64 {
+            used += TAB_NAMES[at].len() + 2
+            if used > room && at > app.tab { break }
             let on = app.tab == at
             v.row_keyed("nav$at") { mut v =>
                 v.text(TAB_NAMES[at], .{ bold: on, foreground: if on { p.accent } else { p.muted } })
@@ -239,7 +248,7 @@ priv fn draw_note(mut v: tui.View<Msg>, p: Palette, title: str, hint: str, color
 priv fn draw_empty(app: App, mut v: tui.View<Msg>, p: Palette) {
     if app.page.loading { draw_note(mut v, p, "Loading", "", p.muted) }
     else if !app.filter.is_empty() { draw_note(mut v, p, "No matches", "", p.subtext) }
-    else if app.page.key == "search:" { draw_note(mut v, p, "What do you want to hear?", "", p.subtext) }
+    else if app.page.key == "search:" { draw_note(mut v, p, "What do you want to hear?", if app.mode == .Search { "" } else { "Press / to start typing" }, p.subtext) }
     else if app.page.key.starts_with("search:") { draw_note(mut v, p, "No results", "", p.subtext) }
     else if app.page.key == "devices" { draw_note(mut v, p, "No devices found", "Open Spotify on a phone or computer, then come back here.", p.subtext) }
     else { draw_note(mut v, p, "Nothing here yet", "", p.subtext) }
@@ -365,9 +374,10 @@ priv fn draw_player(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
     }
 }
 
-/// A dialog in the middle of the window. Clicking outside closes it.
-priv fn dialog_box(p: Palette, width: u16) -> tui.Overlay {
+/// A dialog in the middle of the window, over the rest darkened by `dim`.
+priv fn dialog_box(p: Palette, width: u16, dim: u8) -> tui.Overlay {
     tui.Overlay {
+        backdrop_alpha: dim,
         width: .Fixed(width),
         background: p.panel,
         border: .Rounded,
@@ -388,7 +398,7 @@ priv fn draw_swatch(mut v: tui.View<Msg>, p: Palette) {
 }
 
 priv fn draw_themes(app: App, mut v: tui.View<Msg>, p: Palette) {
-    v.overlay("themes", dialog_box(p, 42u16)) { mut v =>
+    v.overlay("theme-dialog", dialog_box(p, 42u16, 0u8)) { mut v =>
         v.text("Theme", .{ bold: true, foreground: p.text })
         blank(mut v, 1)
         for at in 0..THEMES.len() {
@@ -452,10 +462,13 @@ priv fn draw_shortcuts(mut v: tui.View<Msg>, p: Palette, rows: [(str, str); 12],
 }
 
 priv fn draw_help(mut v: tui.View<Msg>, p: Palette) {
-    let split = v.width() >= 72
-    v.overlay("help", dialog_box(p, if split { 68u16 } else { 38u16 })) { mut v =>
+    let wide = v.width() >= 72
+    let split = v.width() >= 60
+    let box = dialog_box(p, if wide { 68u16 } else if split { 60u16 } else { 38u16 }, 110u8)
+    if !wide { box.padding = .xy(1u8, 0u8) }
+    v.overlay("help-dialog", box) { mut v =>
         if split {
-            v.row(tui.Box { width: .Fill, gap: 4u8 }) { mut v =>
+            v.row(tui.Box { width: .Fill, gap: if wide { 4u8 } else { 2u8 } }) { mut v =>
                 draw_shortcuts(mut v, p, HELP_LEFT, true)
                 draw_shortcuts(mut v, p, HELP_RIGHT, true)
             }
@@ -470,7 +483,7 @@ priv fn draw_help(mut v: tui.View<Msg>, p: Palette) {
 priv fn draw_toast(app: App, mut v: tui.View<Msg>, p: Palette) {
     v.overlay("toast", tui.Overlay {
         anchor: .TopRight,
-        offset_x: -2i16,
+        offset_x: 2i16,
         offset_y: 1i16,
         max_width: 60u16,
         background: p.surface,

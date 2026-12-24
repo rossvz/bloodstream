@@ -20,6 +20,13 @@ priv fn type_text(mut app: App, text: str) {
     for c in text.chars() { let _ = key(mut app, c, 0u8) }
 }
 
+/// An app with the cursor in the search field.
+priv fn searching() -> App {
+    let app = App.new()
+    let _ = key(mut app, '/', 0u8)
+    app
+}
+
 test "PKCE challenge matches the RFC 7636 example" {
     assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 }
@@ -69,7 +76,7 @@ test "a saved album is read through its wrapper" {
 }
 
 test "typing searches once, after a pause" {
-    let app = App.new()
+    let app = searching()
     app.now = 1
     type_text(mut app, "abc")
     assert app.loads.len() == 0
@@ -80,7 +87,7 @@ test "typing searches once, after a pause" {
 }
 
 test "late results for an old query do not replace the current list" {
-    let app = App.new()
+    let app = searching()
     type_text(mut app, "ab")
     loaded(mut app, "search:all:a", songs(3))
     assert app.page.items.len() == 0
@@ -146,7 +153,7 @@ test "the filter narrows the list" {
 }
 
 test "q types in the search box and quits elsewhere" {
-    let app = App.new()
+    let app = searching()
     assert key(mut app, 'q', 0u8)
     assert app.query == "q"
     let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
@@ -180,4 +187,110 @@ test "a very small terminal still draws" {
     let screen = tui.TestApp.new<Msg>(12u16, 3u16)
     screen.draw { mut v => draw(mut app, mut v) }
     assert app.height == 1
+}
+
+priv fn device(id: str, name: str, active: bool) -> Item {
+    Item { kind: .Device, id: id.clone(), name: name.clone(), info: if active { "active" } else { "" } }
+}
+
+test "playback goes to this computer, not the active or first device" {
+    let devices: Vec<Item> = [device("a", "arch", true), device("m", "Ross’s MacBook Pro", false)]
+    let d = choose_device(devices, "", ["Ross's MacBook Pro", "Rosss-MacBook-Pro"])
+    assert d is .Some(x) && x.id == "m"
+    assert choose_device(devices, "", ["Other Mac"]).is_none()
+}
+
+test "a picked device wins until it goes away" {
+    let devices: Vec<Item> = [device("a", "arch", true), device("m", "Mac", false)]
+    assert choose_device(devices, "a", ["Mac"]) is .Some(x) && x.id == "a"
+    assert choose_device(devices, "gone", ["Mac"]) is .Some(x) && x.id == "m"
+}
+
+test "spotifyd's default name counts as this computer" {
+    assert choose_device([device("d", "Spotifyd@arch", false)], "", ["arch"]) is .Some(x) && x.id == "d"
+    assert choose_device([device("d", "archive", false)], "", ["arch", ""]).is_none()
+}
+
+priv fn hit(mut app: App, col: u16, row: u16) {
+    let screen = tui.TestApp.new<Msg>(100u16, 30u16)
+    screen.draw { mut v => draw(mut app, mut v) }
+    let .Some(at) = screen.click(col, row) else { return }
+    if screen.rt.msg_at(at) is .Some(msg) { let _ = receive(mut app, msg.clone()) }
+}
+
+test "the theme picker previews, cancels and keeps" {
+    let app = App.new()
+    let _ = key(mut app, 't', 0u8)
+    let _ = key(mut app, 'j', 0u8)
+    assert app.theme == 1
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert app.theme == 0 && !app.save_theme && app.dialog == .None
+    let _ = key(mut app, 't', 0u8)
+    let _ = key(mut app, 'k', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.theme == THEMES.len() - 1 && app.save_theme && app.dialog == .None
+}
+
+test "saved theme names are found, unknown ones fall back to the default" {
+    for i in 0..THEMES.len() { assert theme_index(THEMES[i].name) == i }
+    assert theme_index("gone") == 0
+}
+
+test "clicking a view and a row" {
+    let app = App.new()
+    // The sidebar: Liked is on the seventh line.
+    hit(mut app, 5u16, 7u16)
+    assert app.tab == 2
+    loaded(mut app, "liked", songs(5))
+    // The list starts on the fourth line.
+    hit(mut app, 40u16, 5u16)
+    assert app.page.selected == 2
+    assert app.commands.len() == 0
+    hit(mut app, 40u16, 5u16)
+    assert app.commands.len() == 1
+}
+
+test "the list fits its space at every size" {
+    for tab in 0u64..3u64 {
+        for h in 3u64..40u64 {
+            for w in [30u64, 71, 72, 120] {
+                let app = App.new()
+                go_tab(mut app, tab)
+                loaded(mut app, app.page.key.clone(), songs(60))
+                app.page.selected = 59
+                let screen = tui.TestApp.new<Msg>(w.to_u16(), h.to_u16())
+                screen.draw { mut v => draw(mut app, mut v) }
+                if h >= 8 { assert screen.contains("Song 59") }
+            }
+        }
+    }
+}
+
+test "tab goes through the views both ways" {
+    let app = App.new()
+    let _ = key(mut app, terminal.KEY_TAB, terminal.MOD_SHIFT)
+    assert app.tab == 7
+    let _ = key(mut app, terminal.KEY_TAB, 0u8)
+    assert app.tab == 0
+}
+
+test "number keys switch views from search until the field is focused" {
+    let app = App.new()
+    let _ = key(mut app, '1', 0u8)
+    assert app.tab == 0 && app.mode == .Browse
+    let _ = key(mut app, '3', 0u8)
+    assert app.tab == 2
+    let _ = key(mut app, '/', 0u8)
+    type_text(mut app, "123")
+    assert app.tab == 0 && app.query == "123"
+}
+
+test "leaving the search field selects the first result" {
+    let app = searching()
+    type_text(mut app, "a")
+    let rows: Vec<Item> = [Item { kind: .Header, name: "Songs" }]
+    rows.append_move(songs(2))
+    loaded(mut app, "search:all:a", move rows)
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert app.page.selected == 1
 }

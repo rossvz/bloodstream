@@ -25,7 +25,7 @@ pub struct App {
     /// Finished pages by key, so revisits are instant.
     cache: Map<str, Page>,
     tab: u64 = 0,
-    mode: Mode = .Search,
+    mode: Mode = .Browse,
     query: str = "",
     search_filter: u64 = 0,
     search_due: u64 = 0,
@@ -169,13 +169,13 @@ priv fn remember(mut app: App, move page: Page) {
     app.cache.insert(move key, move page)
 }
 
+/// Shows a view. Search opens without the cursor in its field, so the shortcuts keep working.
 pub fn go_tab(mut app: App, tab: u64) {
     app.tab = tab
     app.back.clear()
     app.mode = .Browse
     let key = if tab == 0 { search_key(app) } else { TAB_KEYS[tab].clone() }
     enter(mut app, key, title_for(key), "")
-    if tab == 0 && app.query.is_empty() { app.mode = .Search }
 }
 
 priv fn open(mut app: App, key: str, title: str, context: str) {
@@ -264,7 +264,10 @@ priv fn uris_from(app: App, start: u64) -> Vec<str> {
 }
 
 priv fn activate(mut app: App) {
-    let .Some(i) = current(app) else { return }
+    let .Some(i) = current(app) else {
+        if app.page.key == "search:" { app.mode = .Search }
+        return
+    }
     let kind = app.page.items[i].kind
     let id = app.page.items[i].id.clone()
     let uri = app.page.items[i].uri.clone()
@@ -409,6 +412,7 @@ pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     if app.mode == .Search {
         if code == terminal.KEY_ESCAPE {
             app.mode = .Browse
+            settle_selection(mut app)
         } else if code == terminal.KEY_ENTER {
             app.mode = .Browse
             flush_now(mut app)

@@ -4,11 +4,12 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-bloodstream is a remote control: the sound comes from a Spotify app (desktop, phone, speaker) or a daemon such as `spotifyd`.
+Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
 
 ## Requirements
 
 - Spotify **Premium**
+- The Spotify desktop app, logged in, or `spotifyd`, on each computer you want to hear music from
 - Arch Linux (or any Linux with glibc 2.27+, x86-64 with AVX2 or arm64), or macOS 15+ on **Apple Silicon**. Blood has no Intel Mac compiler.
 - To build from source: `sudo pacman -S --needed clang curl git` on Arch, `xcode-select --install` on macOS.
 
@@ -61,12 +62,12 @@ bloodstream status
 bloodstream play            # pause, next, prev, devices, logout
 ```
 
-The interface opens in the search box. Press `Esc` to leave it, then:
+The interface opens on your playlists, with the other views in the sidebar. Press `?` to see the shortcuts:
 
 | Key | Action |
 |---|---|
-| `1`–`8`, `Tab` | Search, Playlists, Liked, Albums, Recent, Top, Queue, Devices |
-| `/` | search (`Tab` cycles all / track / artist / album / playlist) |
+| `1`–`8`, `Tab`, `Shift-Tab` | Search, Playlists, Liked, Albums, Recent, Top, Queue, Devices |
+| `/` | type a search (`Esc` or `↓` leaves the field, `Tab` while typing cycles all, songs, artists, albums, playlists) |
 | `j` `k` `↑` `↓`, `g` `G`, `PgUp` `PgDn` | move |
 | `Enter` / `Esc`, `h` | play or open / back |
 | `P` | play the whole album, playlist or artist |
@@ -75,18 +76,24 @@ The interface opens in the search box. Press `Esc` to leave it, then:
 | `←` `→`, `+` `-` | seek 10 s, volume |
 | `s`, `r` | shuffle, repeat |
 | `a`, `l`, `L` | queue, save to library, remove from library |
+| `t` | choose a theme |
 | `?`, `q` | help, quit |
 
-The mouse works too: scroll, click to select, click again to open, click a tab.
+The mouse works too: scroll, click to select, click again to open, click a view, a search filter or the play button.
+
+### Themes
+
+`t` opens the theme picker, which previews each theme as you move. `Enter` keeps it, `Esc` goes back. The themes are Catppuccin (Mocha, the default), Everforest, Gruvbox, Tokyo Night, Nord and Original, the first green on black look. Each is one entry in `theme.blood`.
 
 ## Files
 
 In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by you:
 
-- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match)
+- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match). Add `"device"` if Spotify lists this computer under a name other than its own; `bloodstream devices` shows the names
 - `tokens.json`: your login
+- `settings.json`: the theme you picked
 
-`BLOODSTREAM_CLIENT_ID` and `BLOODSTREAM_CLIENT_SECRET` override the file.
+`BLOODSTREAM_CLIENT_ID` and `BLOODSTREAM_CLIENT_SECRET` override the file, as does `BLOODSTREAM_DEVICE`.
 
 ## Limits
 
@@ -114,7 +121,7 @@ Then, in another terminal:
 
 ```sh
 export BLOODSTREAM_API_BASE=http://127.0.0.1:9911/v1 BLOODSTREAM_ACCOUNTS_BASE=http://127.0.0.1:9911
-export XDG_CONFIG_HOME=/tmp/bloodstream-test BLOODSTREAM_CLIENT_ID=test
+export XDG_CONFIG_HOME=/tmp/bloodstream-test BLOODSTREAM_CLIENT_ID=test BLOODSTREAM_DEVICE="Fake Speaker"
 bloodstream login
 bloodstream
 ```
