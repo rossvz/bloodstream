@@ -75,6 +75,15 @@ pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { htt
     })
 }
 
+/// Whether Spotify lists the Soloist that runs here, which it does once Soloist has a login.
+pub fn soloist_listed(session: std.sync.Mutex<Session>) -> bool needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let v = get_json(session, "/me/player/devices")?
+    let devices: Vec<Item> = []
+    parse_devices(v, mut devices)
+    let player: str = session.with({ mut s => s.player.clone() })
+    choose_device(devices, "", [player]).is_some()
+}
+
 /// Like `find_player`, but waits for Soloist, or without it opens the Spotify app.
 pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
     if find_player(session)? is .Some(d) { return d }
@@ -82,6 +91,9 @@ pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client
     let has_player: bool = session.with({ mut s => !s.player.is_empty() })
     if has_player && !running {
         fail ApiError { status: 404, message: "Nothing here can play. Open the bloodstream interface first." }
+    }
+    if running && !session.with({ mut s => s.paired }) {
+        fail ApiError { status: 404, message: "Set up playback on this computer first." }
     }
     let name: str = session.with({ mut s => if s.names.is_empty() { "this computer" } else { s.names[0].clone() } })
     if !running {
@@ -95,7 +107,9 @@ pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client
         if find_player(session)? is .Some(d) { return d }
     }
     if running {
-        fail ApiError { status: 404, message: "The player has not connected to Spotify. If this lasts, run `bloodstream login`." }
+        // Its login may be gone, so go through the pairing again.
+        session.with({ mut s => s.paired = false })
+        fail ApiError { status: 404, message: "Soloist is not connected to Spotify." }
     }
     fail ApiError { status: 404, message: "Spotify is not listed as \"$name\". Log in to the app here, or pick a device under Devices." }
 }

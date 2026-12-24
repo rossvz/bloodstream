@@ -5,9 +5,9 @@ namespace bloodstream
 // Spotify does not let others pass Soloist on, so each computer downloads it from Spotify.
 
 /// Where Spotify hands out the key that Soloist needs, one per person.
-priv const KEY_URL: str = "https://developer.spotify.com/dashboard/soloist";
+pub const KEY_URL: str = "https://developer.spotify.com/dashboard/soloist";
 
-/// Puts the current Soloist for this computer at `$dir/soloist`.
+/// Shell function that puts the current Soloist for this computer at `$dir/soloist`.
 priv const FETCH: str = r#"dir=$1
 fetch() {
   case "$(uname -sm)" in
@@ -27,17 +27,25 @@ fetch() {
 }
 "#;
 
-priv const FETCH_NOW: str = "fetch";
-
-/// Keeps Soloist running until stdin closes, which happens however bloodstream ends. A build stops
-/// working 90 days after its date (exit code 10), so it is renewed monthly, for the next start.
+/// Downloads Soloist, waits for a key, then keeps Soloist running until stdin closes, which
+/// happens however bloodstream ends. A build stops working 90 days after its date (exit code
+/// 10), so it is renewed monthly, for the next start.
 priv const KEEP_RUNNING: str = r#"name=$2
 trap '' HUP INT
+mkdir -p "$dir"
 (
   child=
   trap '[ -z "$child" ] || { kill "$child"; wait "$child"; }; exit 0' TERM
+  while [ ! -x "$dir/soloist" ]; do
+    if fetch 2>"$dir/new.problem"; then rm -f "$dir/problem" "$dir/new.problem"; else
+      echo "the download failed" >>"$dir/new.problem"
+      mv -f "$dir/new.problem" "$dir/problem"
+      sleep 5
+    fi
+  done
   [ -z "$(find "$dir/soloist" -mtime +30)" ] || fetch &
   while :; do
+    while [ ! -s "$dir/data/credentials/api_key" ]; do sleep 0.5; done
     "$dir/soloist" --device-name "$name" --data-dir "$dir/data" --cache-dir "$dir/cache" --cache-size 1024 >"$dir/soloist.log" 2>&1 &
     child=$!
     wait "$child"
@@ -53,6 +61,18 @@ kill "$keeper"
 wait "$keeper"
 "#;
 
+/// Saves the key on stdin. Soloist locks its folder while it runs, so it is stopped first;
+/// KEEP_RUNNING starts it again with the new key.
+priv const SAVE_KEY: str = r#"dir=$1
+read -r key
+for try in 1 2 3 4 5; do
+  pid=$(cat "$dir/data/soloist.pid" 2>/dev/null) && kill "$pid" 2>/dev/null
+  sleep 0.3
+  printf '%s\n' "$key" | "$dir/soloist" setup-api-key --data-dir "$dir/data" >/dev/null 2>&1 && exit 0
+done
+exit 1
+"#;
+
 priv fn soloist_dir(cfg: Config) -> str { "${cfg.dir}/soloist" }
 
 /// Written once Soloist has a login.
@@ -60,12 +80,6 @@ priv fn paired_mark(cfg: Config) -> str { "${soloist_dir(cfg)}/paired" }
 
 /// Where Soloist keeps the user's key.
 priv fn key_file(cfg: Config) -> str { "${soloist_dir(cfg)}/data/credentials/api_key" }
-
-/// Makes the next setup ask for the key.
-pub fn forget_key(cfg: Config) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let file = key_file(cfg)
-    if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
-}
 
 /// The player's name in Spotify's device list. It must differ from the Spotify app's.
 pub fn player_name(names: Vec<str>) -> str {
@@ -93,60 +107,59 @@ pub fn stop_soloist(move child: std.sys.IoChild) needs { std.sys.Process } {
     std.sys.IoChild.abort(move child)
 }
 
-/// Runs a program in the terminal, with its own prompts and output.
-priv fn run_here(program: str, args: Vec<str>) -> bool needs { std.sys.Process } {
-    let cmd = std.sys.command(program)
-    cmd.args = args.clone()
+pub fn open_key_page() needs { std.sys.Process } { open_browser(KEY_URL) }
+
+/// Hands the user's API key to Soloist.
+pub fn save_key(cfg: Config, key: str) needs { std.sys.Process } fails { AppError } {
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", SAVE_KEY.clone(), "bloodstream", soloist_dir(cfg)]
     let options = std.sys.SpawnOptions.piped()
-    options.stdin = std.sys.StdinMode.Inherit
-    // In a process group of its own it could not read the terminal.
-    options.own_group = false
-    options.stdout = std.sys.Stream.Inherit
-    options.stderr = std.sys.Stream.Inherit
-    try {
+    options.stdout = std.sys.Stream.Null
+    options.stderr = std.sys.Stream.Null
+    // Through stdin, because other programs can read arguments.
+    let saved = try {
         let child = std.sys.spawn_io(cmd, options)?
-        let exit = std.sys.IoChild.wait(move child)?
-        exit is .Code(0)
+        let sent = (try child.write_all(std.bytes.of_str("$key\n").view_of())).is_ok()
+        let exit = std.sys.IoChild.close_exit(move child)?
+        sent && exit is .Code(0)
     } catch { std.sys.IoError { .. } => false }
+    if !saved { fail app_error("Soloist did not take this key") }
 }
 
-/// Downloads Soloist, takes the user's key and logs it in. Blocks until that is done.
-priv fn install_soloist(cfg: Config, browser: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { AppError, std.sys.IoError } {
+/// What setting up needs next, with the last problem or "".
+priv fn setup_step(cfg: Config) -> (Setup, str) needs { std.sys.Fs } {
     let dir = soloist_dir(cfg)
-    let program = "$dir/soloist"
-    std.sys.Fs.make_dir_all(dir)?
-    // Setup that was broken off goes on with the pairing.
-    if !(std.sys.Fs.exists(key_file(cfg))? && std.sys.Fs.exists(program)?) {
-        std.sys.Stdio.write_out("\nDownloading Soloist from Spotify ...\n")?
-        if !run_here("sh", ["-c", "$FETCH$FETCH_NOW", "bloodstream", dir.clone()]) { fail app_error("Soloist could not be downloaded") }
-
-        std.sys.Stdio.write_out("\nStep 1 of 2: create a Soloist API key and copy it. It is free, and yours alone:\n\n  $KEY_URL\n\n")?
-        if browser { open_browser(KEY_URL) }
-        if !run_here(program, ["setup-api-key", "--data-dir", "$dir/data"]) { fail app_error("the key was not saved") }
+    if !(std.sys.Fs.exists("$dir/soloist") ?? false) {
+        let problem = (std.sys.Fs.read_text("$dir/problem") ?? "").trim().clone()
+        return (.Fetch, if problem.is_empty() { "" } else { "Trying again: $problem" })
     }
-
-    let name = player_name(local_names(cfg))
-    std.sys.Stdio.write_out("\nStep 2 of 2: log Soloist in from a Spotify app. This is needed only once.\n\n  1. Leave this terminal open.\n  2. Open Spotify on your phone (same Wi-Fi) or on this computer, and play any song.\n  3. Open its device list and pick \"$name\".\n\nThis goes on by itself after that. Not in the list? A firewall here may be hiding it.\nWaiting for you to pick it... (Ctrl-C to cancel)\n\n")?
-    if !run_here(program, ["--device-name", name, "--data-dir", "$dir/data", "--pair"]) {
-        // The key may be at fault.
-        forget_key(cfg)?
-        fail app_error("Soloist was not logged in")
+    if !(std.sys.Fs.exists(key_file(cfg)) ?? false) { return (.Key, "") }
+    let note = ""
+    for line in (std.sys.Fs.read_text("$dir/soloist.log") ?? "").split("\n") {
+        if line.starts_with("Error:") { note = line.trim().clone() }
     }
-    std.sys.Fs.write(paired_mark(cfg), std.bytes.of_str("1\n"))?
+    (.Pair, note)
 }
 
-/// Offers to set Soloist up. Declining plays through the Spotify app from then on.
-pub fn offer_soloist(mut cfg: Config, browser: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { AppError, std.sys.IoError } {
-    std.sys.Stdio.write_out("\nMusic plays through Spotify Soloist, Spotify's own player without a window. bloodstream\nstarts it, stops it and keeps it up to date. Setting it up takes a few minutes, once on\neach computer.\n\n")?
-    let answer = prompt("Press Enter to set it up, or type s to use the Spotify app instead: ")?
-    let player = if answer == "s" { "app" } else { "" }
-    if cfg.player != player {
-        cfg.player = player
-        save_config(cfg)?
+/// Follows the setup until Soloist shows up as a Spotify device, and tells the interface.
+pub fn setup_worker(out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, terminal.TermWakeSys } {
+    let shown: (Setup, str) = (.Done, "")
+    while !out.is_closed() {
+        let (cfg, player, waiting): (Config, str, bool) = session.with({ mut s => (s.cfg.clone(), s.player.clone(), s.running && !s.paired) })
+        let next: (Setup, str) = if waiting { setup_step(cfg) } else { (Setup.Done, "") }
+        if next.0 == .Pair && (soloist_listed(session) ?? false) {
+            session.with({ mut s => s.paired = true })
+            std.sys.Fs.write(paired_mark(cfg), std.bytes.of_str("1\n")) ?? ()
+            next = (Setup.Done, "")
+        }
+        if next != shown {
+            deliver(out, waker, Msg.Setup { at: next.0, player, note: next.1.clone() })
+            shown = move next
+        }
+        // In short naps, since quitting waits for the current one.
+        for _ in 0..25 {
+            if out.is_closed() { break }
+            std.sys.Clock.sleep(std.time.millis(60))
+        }
     }
-    if answer == "s" {
-        std.sys.Stdio.write_out("Using the Spotify app. `bloodstream login` changes that.\n")?
-        return
-    }
-    install_soloist(cfg, browser)?
 }

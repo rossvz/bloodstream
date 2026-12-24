@@ -158,6 +158,11 @@ pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str n
             session.with({ mut s => s.target = device_id.clone() })
             note = "Playing on $name"
         }
+        .KeyPage => open_key_page(),
+        .SaveKey { key } => {
+            let cfg: Config = session.with({ mut s => s.cfg.clone() })
+            try { save_key(cfg, key)? } catch { AppError { message } => fail ApiError { status: 0, message: message.clone() } }
+        }
     }
     note
 }
@@ -167,7 +172,7 @@ pub fn now_playing(session: std.sync.Mutex<Session>) -> Playing needs { http.Cli
     if v.is_null() { Playing {} } else { parse_playing(v) }
 }
 
-priv fn deliver(out: std.sync.Channel<Msg>, waker: terminal.Waker, move msg: Msg) needs { terminal.TermWakeSys } {
+pub fn deliver(out: std.sync.Channel<Msg>, waker: terminal.Waker, move msg: Msg) needs { terminal.TermWakeSys } {
     let _ = out.send(move msg)
     let _ = waker.wake()
 }
@@ -197,6 +202,23 @@ priv fn labelled(session: std.sync.Mutex<Session>, move playing: Playing) -> Pla
     playing
 }
 
+/// Pauses the Spotify app here on the way out, if this process started its music.
+pub fn quiet(session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    let (started, names): (bool, Vec<str>) = session.with({ mut s => (s.started, s.names.clone()) })
+    if !started { return }
+    try {
+        let p = now_playing(session)?
+        for name in names {
+            if p.is_playing && plain_name(p.device) == plain_name(name) {
+                let _ = call(session, .Put, "/me/player/pause", "")?
+                return
+            }
+        }
+    } catch { ApiError { .. } => () }
+}
+
+priv fn needs_setup(session: std.sync.Mutex<Session>) -> bool { session.with({ mut s => s.running && !s.paired }) }
+
 /// Runs player commands one at a time, so they reach Spotify in order.
 pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, terminal.TermWakeSys } {
     while true {
@@ -208,13 +230,15 @@ pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg
                 let playing = now_playing(session)?
                 let busy = playing.is_playing
                 deliver(out, waker, Msg.Now { playing: labelled(session, move playing) })
-                if busy { continue }
+                // Without a login Soloist cannot take over yet.
+                if busy || needs_setup(session) { continue }
             }
-            if command is .Claim || starts_playback(command) {
+            if command is .Claim || (starts_playback(command) && !needs_setup(session)) {
                 let waiting = waiting_note(session)?
                 if !waiting.is_empty() { deliver(out, waker, Msg.Toast { text: move waiting }) }
             }
             let note = send_command(session, command)?
+            if starts_playback(command) { session.with({ mut s => s.started = true }) }
             if !note.is_empty() { deliver(out, waker, Msg.Toast { text: move note }) }
             // Give Spotify a moment to apply a change before reading the state back.
             if !refresh_only { std.sys.Clock.sleep(std.time.millis(350)) }
@@ -226,7 +250,15 @@ pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg
                 deliver(out, waker, Msg.Now { playing: labelled(session, move playing) })
             }
         } catch {
-            ApiError { message, .. } => deliver(out, waker, Msg.Toast { text: message.clone() })
+            ApiError { message, .. } => {
+                if command is .SaveKey { .. } {
+                    deliver(out, waker, Msg.Setup { at: .Key, player: "", note: message.clone() })
+                } else if starts_playback(command) && needs_setup(session) {
+                    deliver(out, waker, Msg.NeedSetup)
+                } else {
+                    deliver(out, waker, Msg.Toast { text: message.clone() })
+                }
+            }
         }
     }
 }

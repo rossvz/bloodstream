@@ -206,14 +206,10 @@ pub fn login(manual: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.
     }
     let tokens = exchange_code(cfg, code, verifier)?
     save_tokens(cfg.dir, tokens)?
-    std.sys.Stdio.write_out("\nLogged in.\n")?
-    // Soloist only knows the real Spotify, so a test login ends here.
-    if !is_loopback_base(cfg.api_base) {
-        let again = !has_soloist(cfg) || prompt("The player is set up. Press Enter to keep it, or type r to set it up again: ")? == "r"
-        if again {
-            forget_key(cfg)?
-            offer_soloist(mut cfg, !manual)?
-        }
+    if !cfg.player.is_empty() {
+        // Ask again how to play here.
+        cfg.player = ""
+        save_config(cfg)?
     }
-    std.sys.Stdio.write_out("All set. Run `bloodstream` to start.\n")?
+    std.sys.Stdio.write_out("\nLogged in. Run `bloodstream` to start.\n")?
 }

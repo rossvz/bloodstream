@@ -6,13 +6,13 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 Search as you type, discover new releases and playlists by genre, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-Music plays on the computer you run bloodstream on, through Spotify Soloist, Spotify's own player without a window. bloodstream starts Soloist and stops it when you quit, so the Spotify app does not have to be open. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `9` Devices; that lasts until you quit.
+Music plays on the computer you run bloodstream on, through Soloist, Spotify's own player without a window. bloodstream downloads Soloist, starts it, keeps it up to date and stops it when you quit. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `9` Devices; that lasts until you quit.
 
 ## Requirements
 
 - Spotify **Premium**
 - Arch Linux (or any Linux with glibc 2.27+, x86-64 with AVX2 or arm64), or macOS 15+ on **Apple Silicon**. Blood has no Intel Mac compiler.
-- To build from source: `sudo pacman -S --needed clang curl git alsa-lib pkgconf` on Arch, `xcode-select --install` on macOS.
+- To build from source: `sudo pacman -S --needed clang curl git` on Arch, `xcode-select --install` on macOS.
 
 ## Install
 
@@ -60,15 +60,16 @@ Spotify requires each app to have its own client ID, so the first login walks yo
 
 Your browser then opens to approve access. A client secret is optional: leave it blank and the login uses PKCE, which needs none.
 
-Then it sets up Soloist, once on each computer:
-
-1. It downloads Soloist from Spotify.
-2. You create a free API key on [Spotify's Soloist page](https://developer.spotify.com/dashboard/soloist) and paste it. The key is personal, so do not share it.
-3. You open the Spotify app on your phone or another computer in the same network and pick "<this computer> (bloodstream)" in its device list. That logs Soloist in.
-
-To skip this and play through the Spotify app instead, type `s` when asked.
-
 Over SSH, use `bloodstream login --manual` and paste the redirected address back.
+
+## Set up playback
+
+The first time you open bloodstream on a computer, a small panel guides you through setting up Soloist:
+
+1. Create a free API key on [Spotify's Soloist page](https://developer.spotify.com/dashboard/soloist) and paste it. The key is personal, so do not share it.
+2. Play a song in the Spotify app on your phone, in the same network, and pick "<this computer> (bloodstream)" in its device list. That logs Soloist in.
+
+`Esc` closes the panel, and playing something brings it back. `Ctrl-S` plays through the Spotify app on this computer instead, which bloodstream opens when needed and pauses when you quit. `bloodstream login` offers Soloist again.
 
 ## Use
 
@@ -167,7 +168,5 @@ export XDG_CONFIG_HOME=/tmp/bloodstream-test BLOODSTREAM_CLIENT_ID=test BLOODSTR
 bloodstream login
 bloodstream
 ```
-
-Soloist cannot connect to the fake server, so its setup is skipped there.
 
 The address overrides are honoured only for `127.0.0.1`.

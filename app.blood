@@ -17,6 +17,8 @@ pub enum Dialog {
     Help,
     /// The theme picker. `before` is the theme to return to on cancel.
     Themes { before: u64 },
+    /// Setting up Soloist.
+    Setup,
 }
 
 pub struct App {
@@ -52,10 +54,18 @@ pub struct App {
     toast: str = "",
     toast_until: u64 = 0,
     dialog: Dialog = .None,
+    setup: Setup = .Done,
+    /// What to pick in the Spotify app.
+    setup_player: str = "",
+    setup_note: str = "",
+    /// The API key typed so far.
+    setup_key: str = "",
     /// Index into `THEMES`.
     theme: u64 = 0,
     /// The user picked a theme that is not saved yet.
     save_theme: bool = false,
+    /// The user wants the Spotify app instead of Soloist, which is not saved yet.
+    use_app: bool = false,
     /// Rows the list had on the last draw.
     height: u64 = 24,
     loads: Vec<Load> = [],
@@ -408,8 +418,46 @@ priv fn dismiss(mut app: App) {
     app.dialog = .None
 }
 
+/// Soloist keys can be longer than anything typed into a search.
+const KEY_LIMIT: u64 = 4096;
+
+priv fn add_to_key(mut app: App, c: u32) {
+    if printable(c) && c != ' ' && app.setup_key.len() < KEY_LIMIT { std.text.push_scalar(mut app.setup_key, c) }
+}
+
+/// Keys in the setup of Soloist.
+priv fn setup_key(mut app: App, code: u32, ctrl: bool) {
+    if code == terminal.KEY_ESCAPE {
+        app.dialog = .None
+        toast(mut app, "Playing something brings the setup back")
+    } else if ctrl && code == 's' {
+        app.dialog = .None
+        app.setup = .Done
+        app.use_app = true
+        app.commands.push(.Claim)
+        toast(mut app, "Using the Spotify app")
+    } else if app.setup == .Key {
+        if code == terminal.KEY_ENTER {
+            if app.setup_key.is_empty() { app.commands.push(.KeyPage); return }
+            app.commands.push(Command.SaveKey { key: std.mem.take(mut app.setup_key) })
+            app.setup = .Saving
+            app.setup_note = ""
+        } else if code == terminal.KEY_BACKSPACE || code == 8 {
+            pop_char(mut app.setup_key)
+        } else if ctrl {
+            if code == 'u' { app.setup_key = "" }
+        } else {
+            add_to_key(mut app, code)
+        }
+    } else if app.setup == .Pair && code == 'k' {
+        app.setup = .Key
+        app.setup_note = ""
+    }
+}
+
 /// Keys while a dialog is open. Moving in the theme picker applies the theme at once.
-priv fn dialog_key(mut app: App, code: u32) {
+priv fn dialog_key(mut app: App, code: u32, ctrl: bool) {
+    if app.dialog is .Setup { setup_key(mut app, code, ctrl); return }
     if !(app.dialog is .Themes { .. }) { app.dialog = .None; return }
     let n = THEMES.len()
     if code == terminal.KEY_DOWN || code == 'j' { app.theme = (app.theme + 1) % n }
@@ -450,7 +498,7 @@ priv fn nav_key(mut app: App, code: u32, ctrl: bool) -> bool {
 pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     if ctrl && code == 'c' { return false }
-    if app.dialog != .None { dialog_key(mut app, code); return true }
+    if app.dialog != .None { dialog_key(mut app, code, ctrl); return true }
 
     if code == terminal.KEY_LEFT || code == terminal.KEY_RIGHT {
         if (mods & terminal.MOD_SHIFT) != 0 { seek_by(mut app, code == terminal.KEY_RIGHT); return true }
@@ -555,6 +603,10 @@ priv fn flush_now(mut app: App) {
 }
 
 pub fn paste(mut app: App, text: str) {
+    if app.dialog is .Setup && app.setup == .Key {
+        for c in text.chars() { add_to_key(mut app, c) }
+        return
+    }
     if app.mode == .Browse || app.dialog != .None { return }
     for c in text.chars() {
         if !printable(c) { continue }
@@ -637,6 +689,20 @@ pub fn receive(mut app: App, move msg: Msg) -> bool {
                 app.cover_id += 1
             }
         }
+        .Setup { at, player, note } => {
+            let was = app.setup
+            app.setup = at
+            app.setup_note = note.clone()
+            if !player.is_empty() { app.setup_player = player.clone() }
+            if at != .Done {
+                if was == .Done && app.dialog == .None { app.dialog = .Setup }
+            } else if was != .Done {
+                if app.dialog is .Setup { app.dialog = .None }
+                app.commands.push(.Claim)
+                toast(mut app, "All set. Music plays on this computer")
+            }
+        }
+        .NeedSetup => app.dialog = .Setup,
         .Toast { text } => toast(mut app, text),
         .Click { target } => click(mut app, target),
     }
@@ -694,6 +760,7 @@ priv fn click(mut app: App, target: Target) {
         .PlayPause => toggle_play(mut app),
         .Help => app.dialog = .Help,
         .ThemePicker => open_themes(mut app),
+        .KeyPage => app.commands.push(.KeyPage),
         .Theme { at } => {
             app.theme = at
             keep_theme(mut app)

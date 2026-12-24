@@ -537,6 +537,64 @@ priv fn draw_help(mut v: tui.View<Msg>, p: Palette) {
     v.on_backdrop_click(press(.Outside))
 }
 
+priv fn draw_step(mut v: tui.View<Msg>, p: Palette, n: str, text: str, on: bool) {
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        v.text(n, .{ width: .Fixed(3u16), bold: on, foreground: if on { p.accent } else { p.muted } })
+        v.text_untrusted(text, .{ width: .Fill, wrap: true, foreground: if on { p.text } else { p.muted } })
+    }
+}
+
+priv fn draw_hint(mut v: tui.View<Msg>, p: Palette, keys: str, what: str) {
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        v.text(keys, .{ width: .Fixed(8u16), foreground: p.text })
+        v.text(what, .{ width: .Fill, foreground: p.subtext })
+    }
+}
+
+/// Setting up Soloist: the key, then the pairing.
+priv fn draw_setup(app: App, mut v: tui.View<Msg>, p: Palette) {
+    let wide = v.width() >= 70
+    let box = dialog_box(p, if wide { 66u16 } else { 38u16 }, 110u8)
+    if !wide { box.padding = .xy(1u8, 0u8) }
+    v.overlay("setup-dialog", box) { mut v =>
+        v.text("Play music on this computer", .{ bold: true, foreground: p.text })
+        v.text("One-time setup for Spotify's own player, Soloist.", .{ width: .Fill, wrap: true, foreground: p.subtext })
+        blank(mut v, 1)
+        if app.setup == .Fetch {
+            v.text("Downloading Soloist...", .{ foreground: p.accent })
+        } else {
+            let key = app.setup == .Key || app.setup == .Saving
+            draw_step(mut v, p, if key { "1" } else { "✓" }, "Create an API key and paste it here", key)
+            if key {
+                v.row(tui.Box { width: .Fill, padding: .x(3u8) }) { mut v => v.text(KEY_URL, .{ width: .Fill, wrap: true, foreground: p.accent }) }
+                v.on_click(press(.KeyPage))
+                let shown = std.num.min(app.setup_key.len(), 24)
+                let field = if app.setup == .Saving { "Saving..." } else if shown == 0 { "Paste the key" } else { "•".repeat(shown) }
+                v.row(tui.Box { width: .Fill, padding: .x(3u8) }) { mut v =>
+                    v.text(field, .{ width: .Fill, foreground: if shown == 0 { p.muted } else { p.text }, background: p.surface })
+                }
+            }
+            blank(mut v, 1)
+            draw_step(mut v, p, "2", "Play a song in the Spotify app on your phone, on the same Wi-Fi", !key)
+            draw_step(mut v, p, "3", "Pick \"${app.setup_player}\" in its device list", !key)
+            if !key {
+                blank(mut v, 1)
+                v.text("Waiting for you to pick it...", .{ foreground: p.accent })
+                v.text("Not in the list? The Spotify app on this computer works too, and a firewall here can hide it from your phone.", .{ width: .Fill, wrap: true, foreground: p.subtext })
+            }
+        }
+        if !app.setup_note.is_empty() {
+            blank(mut v, 1)
+            v.text_untrusted(app.setup_note, .{ width: .Fill, wrap: true, foreground: p.text })
+        }
+        blank(mut v, 1)
+        if app.setup == .Key { draw_hint(mut v, p, "Enter", if app.setup_key.is_empty() { "Open the page in your browser" } else { "Save the key" }) }
+        if app.setup == .Pair { draw_hint(mut v, p, "k", "Use another key") }
+        draw_hint(mut v, p, "Esc", "Later")
+        draw_hint(mut v, p, "Ctrl-S", "Use the Spotify app instead")
+    }
+}
+
 priv fn draw_toast(app: App, mut v: tui.View<Msg>, p: Palette) {
     v.overlay("toast", tui.Overlay {
         anchor: .TopRight,
@@ -581,6 +639,7 @@ pub fn draw(mut app: App, mut v: tui.View<Msg>) {
         .None => (),
         .Help => draw_help(mut v, p),
         .Themes { .. } => draw_themes(app, mut v, p),
+        .Setup => draw_setup(app, mut v, p),
     }
     if !app.toast.is_empty() { draw_toast(app, mut v, p) }
 }

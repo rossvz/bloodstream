@@ -12,6 +12,10 @@ pub struct Session {
     player: str = "",
     /// Whether this process runs that player.
     running: bool = false,
+    /// Whether Soloist has a login. Without one it cannot play yet.
+    paired: bool = false,
+    /// Whether this process has started music.
+    started: bool = false,
 }
 
 pub struct ApiError { status: u16, message: str }

@@ -16,6 +16,8 @@ priv enum Step {
     Refuse { which: u8 },
     Wait { ms: u16 },
     Paste { text: str },
+    /// Setting up Soloist moves on, or music is asked for before it is done.
+    Setup { at: u8 },
     /// Draws the screen, which also scrolls the list and picks the sidebar or the line of views.
     Draw { width: u8, height: u8 },
 }
@@ -129,6 +131,11 @@ priv fn session(mut t: std.Tape, steps: u64) -> str {
                 let _ = receive(mut app, .Tick)
             }
             .Paste { text } => paste(mut app, text),
+            .Setup { at } => {
+                let steps: [Setup; 4] = [.Done, .Fetch, .Key, .Pair]
+                let msg = if at % 5 == 4 { Msg.NeedSetup } else { Msg.Setup { at: steps[(at % 5).to_u64()], player: "Desk", note: "" } }
+                let _ = receive(mut app, move msg)
+            }
             .Draw { width, height } => {
                 let screen = tui.TestApp.new<Msg>(width.to_u16() + 1, (height % 60).to_u16() + 1)
                 screen.draw { mut v => draw(mut app, mut v) }

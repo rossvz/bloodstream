@@ -16,6 +16,21 @@ priv fn flush_theme(mut app: App, dir: str) needs { std.sys.Fs } {
     }
 }
 
+/// Switches from Soloist to the Spotify app, for later runs too. Goes before `flush_jobs`, so
+/// the next command already plays there.
+priv fn flush_player(mut app: App, session: std.sync.Mutex<Session>) needs { std.sys.Env, std.sys.Fs } {
+    if !app.use_app { return }
+    app.use_app = false
+    let cfg: Config = session.with({ mut s =>
+        s.running = false
+        s.player = ""
+        s.target = ""
+        s.cfg.player = "app"
+        s.cfg.clone()
+    })
+    try { save_config(cfg)? } catch { _ => toast(mut app, "Could not save this choice") }
+}
+
 /// Sends the cover to the terminal when it or its size changed. Runs between frames, which are
 /// written whole, so the two never mix.
 priv fn flush_cover(mut app: App) needs { std.sys.Stdio } {
@@ -87,6 +102,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
         let w3 = fork { load_worker(loads, inbox, waker, session) }
         let w4 = fork { control_worker(commands, inbox, waker, session) }
         let w5 = fork { ticker(inbox, waker) }
+        let w6 = fork { setup_worker(inbox, waker, session) }
         status = tui.run(
             mut rt, mut app, config, wake, inbox,
             { mut s, mut v => draw(mut s, mut v) },
@@ -101,6 +117,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
             { mut s, ev, rx =>
                 s.now = std.sys.Clock.now()
                 let action = handle_event(mut s, ev, rx)
+                flush_player(mut s, session)
                 flush_jobs(mut s, loads, commands)
                 flush_theme(mut s, dir)
                 flush_cover(mut s)
@@ -116,6 +133,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
         std.tasks.Task.cancel(move w3)
         std.tasks.Task.cancel(move w4)
         std.tasks.Task.cancel(move w5)
+        std.tasks.Task.cancel(move w6)
     }
     if app.shown.id != 0 { std.sys.Stdio.write_out(drop_picture(app.shown.id)) ?? () }
     if status == 0 { 0u8 } else { 1u8 }

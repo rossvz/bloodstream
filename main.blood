@@ -102,13 +102,14 @@ priv fn run(args: Vec<str>) -> u8 needs { http.Client, std.sys.Clock, std.sys.En
     // The player before Soloist left its own Spotify login behind.
     let old = "${cfg.dir}/engine"
     if std.sys.Fs.exists(old)? { std.sys.Fs.remove_tree(old)? }
-    // Soloist only knows the real Spotify.
-    if verb.is_empty() && wants_soloist(cfg) && !has_soloist(cfg) && !is_loopback_base(cfg.api_base) { offer_soloist(mut cfg, true)? }
     let names = local_names(cfg)
-    let player = if wants_soloist(cfg) && has_soloist(cfg) { player_name(names) } else { "" }
+    let paired = has_soloist(cfg)
+    // Soloist cannot reach a test server. Tests that put a stand-in in its place set it up first.
+    let usable = wants_soloist(cfg) && (paired || (verb.is_empty() && (!is_loopback_base(cfg.api_base) || std.sys.Fs.exists("${cfg.dir}/soloist")?)))
+    let player = if usable { player_name(names) } else { "" }
     let running = verb.is_empty() && !player.is_empty()
     let name = player.clone()
-    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(Session { cfg: cfg.clone(), tokens: move tokens, names: move names, player, running })
+    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(Session { cfg: cfg.clone(), tokens: move tokens, names: move names, player, running, paired })
     defer close_session(move session)
     if running {
         let soloist = start_soloist(cfg, name)?
@@ -116,6 +117,7 @@ priv fn run(args: Vec<str>) -> u8 needs { http.Client, std.sys.Clock, std.sys.En
         return run_tui(session)
     }
     if verb.is_empty() {
+        defer quiet(session)
         return run_tui(session)
     }
     let rest = ""

@@ -146,6 +146,24 @@ test "music plays through Soloist, not the open Spotify app" {
     }
 }
 
+test "quitting pauses only music that was started here" {
+    for (name, started, want) in [("Desk", true, 1u64), ("Desk", false, 0u64), ("Kitchen", true, 0u64)] {
+        let now = "{\"is_playing\": true, \"device\": {\"id\": \"d\", \"name\": \"$name\"}, \"item\": {\"type\": \"track\", \"id\": \"1\", \"uri\": \"u\", \"name\": \"One\"}}"
+        let spotify = http.ClientStubConfig.empty()
+            .with_route(stub("/me/player", 200, now))
+            .with_default_reply(http.StubReply.Ok { status: 204 })
+        provide { http.Client.Stub(move spotify), std.sys.Clock.Test, std.sys.MemFs } {
+            let start = test_session("good")
+            start.names = ["Desk"]
+            start.started = started
+            let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(move start)
+            defer close_session(move session)
+            quiet(session)
+            assert sent().len() == want
+        }
+    }
+}
+
 test "commands reach Spotify in the order they were given" {
     let spotify = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 204 })
     provide { http.Client.Stub(move spotify), DeskComputer, std.sys.Clock.Test, std.sys.MemFs, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
