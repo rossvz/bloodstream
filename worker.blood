@@ -63,29 +63,65 @@ priv fn play(session: std.sync.Mutex<Session>, body: str) needs { http.Client, s
     let _ = call(session, .Put, "/me/player/play?device_id=${enc_value(d.id)}", body)?
 }
 
+/// Moves the current music to a device. It keeps its paused or playing state unless `play` is set.
+priv fn transfer(session: std.sync.Mutex<Session>, id: str, play: bool) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let extra = if play { ", \"play\": true" } else { "" }
+    let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(id)}]$extra}")?
+}
+
 /// Resumes playback, moving it over when another device was playing last.
 priv fn resume(session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
     let d = need_player(session)?
     if d.info.is_empty() {
-        let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(d.id)}], \"play\": true}")?
+        transfer(session, d.id, true)?
     } else {
         let _ = call(session, .Put, "/me/player/play", "")?
     }
 }
 
+/// Skips a track. Skipping starts paused music, so it moves over first, as in `resume`.
+priv fn skip(session: std.sync.Mutex<Session>, way: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    let d = need_player(session)?
+    if d.info.is_empty() {
+        transfer(session, d.id, true)?
+        let _ = settled(session)?
+    }
+    let _ = call(session, .Post, "/me/player/$way?device_id=${enc_value(d.id)}", "")?
+}
+
+/// Makes this computer the current device without starting music.
+priv fn claim(session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    let d = need_player(session)?
+    if d.info.is_empty() { transfer(session, d.id, false)? }
+}
+
+/// The player state once Spotify reports the wanted device, which can take a few seconds
+/// after a switch. Gives up after about three.
+priv fn settled(session: std.sync.Mutex<Session>) -> Playing needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let want: str = session.with({ mut s => s.target.clone() })
+    let playing = now_playing(session)?
+    for _ in 0..6 {
+        if playing.device_id == want { break }
+        std.sys.Clock.sleep(std.time.millis(500))
+        playing = now_playing(session)?
+    }
+    playing
+}
+
 pub fn starts_playback(command: Command) -> bool {
-    command is .PlayContext { .. } || command is .PlayUris { .. } || command is .Resume
+    command is .PlayContext { .. } || command is .PlayUris { .. } || command is .Resume || command is .Next || command is .Previous
 }
 
 pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
     let note = ""
     match command {
         .Refresh => (),
+        .Claim => claim(session)?,
         .PlayContext { .. } | .PlayUris { .. } => play(session, play_body(command))?,
         .Resume => resume(session)?,
         .Pause => { let _ = call(session, .Put, "/me/player/pause", "")? }
-        .Next => { let _ = call(session, .Post, "/me/player/next", "")? }
-        .Previous => { let _ = call(session, .Post, "/me/player/previous", "")? }
+        .Next => skip(session, "next")?,
+        .Previous => skip(session, "previous")?,
         .Seek { ms } => { let _ = call(session, .Put, "/me/player/seek?position_ms=$ms", "")? }
         .Volume { percent } => { let _ = call(session, .Put, "/me/player/volume?volume_percent=$percent", "")? }
         .Shuffle { on } => { let _ = call(session, .Put, "/me/player/shuffle?state=$on", "")? }
@@ -103,7 +139,7 @@ pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str n
             note = "Removed $name"
         }
         .Transfer { device_id, name } => {
-            let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(device_id)}]}")?
+            transfer(session, device_id, false)?
             session.with({ mut s => s.target = device_id.clone() })
             note = "Playing on $name"
         }
@@ -142,16 +178,25 @@ pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg
         let .Some(command) = (try jobs.recv()).ok() else { break }
         let refresh_only = command is .Refresh
         try {
-            if starts_playback(command) && player_missing(session)? {
+            if command is .Claim {
+                // Show what is playing first: opening Spotify can take a while.
+                let playing = now_playing(session)?
+                let busy = playing.is_playing
+                deliver(out, waker, Msg.Now { playing: move playing })
+                if busy { continue }
+            }
+            if (command is .Claim || starts_playback(command)) && player_missing(session)? {
                 deliver(out, waker, Msg.Toast { text: "Opening Spotify on this computer..." })
             }
             let note = send_command(session, command)?
             if !note.is_empty() { deliver(out, waker, Msg.Toast { text: move note }) }
             // Give Spotify a moment to apply a change before reading the state back.
             if !refresh_only { std.sys.Clock.sleep(std.time.millis(350)) }
-            // With more commands waiting, a read now would be stale.
-            if jobs.len() == 0 {
-                let playing = now_playing(session)?
+            // With more commands waiting, a read now would be stale. After a switch it is needed
+            // anyway, so the next refresh does not show the old device.
+            let moved = starts_playback(command) || command is .Claim || command is .Transfer { .. }
+            if moved || jobs.len() == 0 {
+                let playing = if moved { settled(session)? } else { now_playing(session)? }
                 deliver(out, waker, Msg.Now { playing: move playing })
             }
         } catch {

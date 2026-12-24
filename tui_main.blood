@@ -60,7 +60,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
     app.now = std.sys.Clock.now()
     let dir = std.sync.Mutex.with(session) { s => s.cfg.dir.clone() }
     app.theme = load_theme(dir)
-    app.commands.push(.Refresh)
+    app.commands.push(.Claim)
     // Open on the playlists.
     go_tab(mut app, 1)
     flush_jobs(mut app, loads, commands)

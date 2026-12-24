@@ -327,3 +327,11 @@ test "entering search from the views focuses its field" {
     let _ = key(mut app, terminal.KEY_LEFT, 0u8)
     assert app.nav && app.mode == .Browse
 }
+
+test "everything that can start music counts as starting playback" {
+    assert starts_playback(.Resume)
+    assert starts_playback(.Next)
+    assert starts_playback(.Previous)
+    assert !starts_playback(.Pause)
+    assert !starts_playback(.Claim)
+}

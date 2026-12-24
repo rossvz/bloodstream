@@ -4,7 +4,7 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
+Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
 
 ## Requirements
 

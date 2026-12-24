@@ -118,6 +118,7 @@ pub fn parse_playing(v: std.json.Value) -> Playing {
         shuffle: jbool(v, "shuffle_state"),
         repeat: jstr(v, "repeat_state"),
         device: nested_str(v, "device", "name"),
+        device_id: nested_str(v, "device", "id"),
     }
     if v.get_view("device") is .Some(d) { p.volume = jnum(d, "volume_percent") }
     if v.get_view("item") is .Some(x) {

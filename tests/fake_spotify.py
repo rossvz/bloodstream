@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """A stand-in for Spotify's accounts and Web API, for running bloodstream end to end offline.
 
-Usage: fake_spotify.py PORT [--no-device] [--playing]
+Usage: fake_spotify.py PORT [--no-device] [--playing] [--lag]
 --playing starts with music on "Fake Speaker".
+--lag reports a change of device two seconds late, as Spotify can.
 POST /test/open adds the player "Test Mac", as opening the Spotify app would.
 Every request is logged to stderr.
 """
@@ -14,6 +15,14 @@ challenges = {}
 devices = {} if "--no-device" in sys.argv else {"dev1": "Fake Speaker"}
 state = {"on": "dev1", "playing": "--playing" in sys.argv, "uri": "spotify:track:t0",
          "active": "--playing" in sys.argv, "progress": 30000, "volume": 50, "shuffle": False, "repeat": "off", "expired_once": False}
+
+def move_to(id):
+    if id != state["on"]:
+        state.update(was=state["on"], moved_at=time.time(), on=id)
+
+def shown():
+    late = "--lag" in sys.argv and time.time() - state.get("moved_at", 0) < 2
+    return state["was"] if late else state["on"]
 
 def track(i, name=None):
     return {"type": "track", "id": f"t{i}", "uri": f"spotify:track:t{i}", "name": name or f"Song {i:03d}",
@@ -119,14 +128,15 @@ class H(BaseHTTPRequestHandler):
         if p == "/me/player" and self.command == "GET":
             if not state["active"]:
                 return self.reply(204)
-            return self.reply(200, {"is_playing": state["playing"], "progress_ms": state["progress"], "device": dev(state["on"]),
+            return self.reply(200, {"is_playing": state["playing"], "progress_ms": state["progress"], "device": dev(shown()),
                                     "shuffle_state": state["shuffle"], "repeat_state": state["repeat"],
                                     "item": track(int(state["uri"].rsplit("t", 1)[1]))})
         if p == "/me/player" and self.command == "PUT":
             data = json.loads(body)
             if data["device_ids"][0] not in devices:
                 return self.reply(404, {"error": {"status": 404, "message": "Device not found"}})
-            state.update(active=True, on=data["device_ids"][0])
+            move_to(data["device_ids"][0])
+            state["active"] = True
             if data.get("play"):
                 state["playing"] = True
             return self.reply(204)
@@ -136,7 +146,7 @@ class H(BaseHTTPRequestHandler):
             target = q.get("device_id", [state["on"]])[0]
             if target not in devices:
                 return self.reply(404, {"error": {"status": 404, "message": "Device not found"}})
-            state["on"] = target
+            move_to(target)
             data = json.loads(body) if body else {}
             if data.get("uris"):
                 state["uri"] = data["uris"][0]

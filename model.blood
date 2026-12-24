@@ -42,12 +42,15 @@ pub struct Playing {
     shuffle: bool = false,
     repeat: str = "off",
     device: str = "",
+    device_id: str = "",
     volume: u64 = 0,
 }
 
 /// A player command, run in order by the control worker.
 pub enum Command {
     Refresh,
+    /// Sent at startup: makes this computer the current device, unless music is playing somewhere.
+    Claim,
     PlayContext { context: str, offset_uri: str },
     PlayUris { uris: Vec<str> },
     Resume,
