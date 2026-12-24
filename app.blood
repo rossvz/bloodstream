@@ -1,7 +1,8 @@
 namespace bloodstream
 
-pub const TAB_NAMES: [str; 8] = ["Search", "Playlists", "Liked", "Albums", "Recent", "Top", "Queue", "Devices"];
-priv const TAB_KEYS: [str; 8] = ["search:", "playlists", "liked", "albums", "recent", "top", "queue", "devices"];
+pub const TABS: u64 = 9u64;
+pub const TAB_NAMES: [str; 9] = ["Search", "Discover", "Playlists", "Liked", "Albums", "Recent", "Top", "Queue", "Devices"];
+priv const TAB_KEYS: [str; 9] = ["search:", "discover", "playlists", "liked", "albums", "recent", "top", "queue", "devices"];
 pub const FILTERS: [str; 5] = ["all", "track", "artist", "album", "playlist"];
 
 priv const DEBOUNCE_NS: u64 = 180_000_000u64;
@@ -70,6 +71,8 @@ priv fn blank_page(key: str) -> Page {
 priv fn title_for(key: str) -> str {
     let kind = key_kind(key)
     if kind == "search" { "Search" }
+    else if kind == "discover" { "Discover" }
+    else if kind == "topartists" { "Your top artists" }
     else if kind == "playlists" { "Your playlists" }
     else if kind == "liked" { "Liked songs" }
     else if kind == "albums" { "Saved albums" }
@@ -207,6 +210,7 @@ priv fn load_more(mut app: App) {
 
 /// Fetches the page from its start. Replies to earlier requests for more rows no longer fit.
 priv fn request(mut app: App) {
+    if local_key(app.page.key) { return }
     app.page.loading = true
     app.page.next = 0
     app.page.error = ""
@@ -217,18 +221,25 @@ priv fn request(mut app: App) {
 /// rows stay on screen meanwhile.
 priv fn volatile_key(key: str) -> bool { key == "queue" || key == "devices" || key == "recent" }
 
+/// Pages that are not fetched: the empty search and the Discover menu.
+pub fn local_key(key: str) -> bool { key == "search:" || key == "discover" }
+
 /// Swaps in the page for `key`, from cache when possible.
 priv fn enter(mut app: App, key: str, title: str, context: str) {
     // First, because this may be the same page again.
     remember(mut app, app.page.clone())
     let cached = app.cache.get_view(key).is_some()
     app.page = if app.cache.lookup(key) is .Some(p) { p.clone() } else {
-        Page { key: key.clone(), title: title.clone(), context: context.clone(), loading: false }
+        Page { key: key.clone(), title: title.clone(), items: if key == "discover" { discover_rows() } else { [] }, loading: false }
     }
+    // A list that arrived after it was left, or that a search also found, is cached without these.
+    app.page.title = title.clone()
+    app.page.context = context.clone()
+    if key == "discover" { settle_selection(mut app) }
     app.filter = ""
     app.search_due = 0
     let incomplete = app.page.loading || !app.page.error.is_empty()
-    if key != "search:" && (!cached || incomplete || volatile_key(key)) { request(mut app) }
+    if !local_key(key) && (!cached || incomplete || volatile_key(key)) { request(mut app) }
 }
 
 priv fn remember(mut app: App, move page: Page) {
@@ -337,8 +348,8 @@ priv fn toggle_play(mut app: App) {
     }
 }
 
-/// The URI list to play: the selected track and the tracks after it.
-priv fn uris_from(app: App, start: u64) -> Vec<str> {
+/// The URI list to play: the selected track and the tracks after it. Spotify takes 100 at most.
+priv fn uris_from(app: App, start: u64) -> Vec<str> ensures { uris => uris.len() <= 100 } {
     let out: Vec<str> = []
     for i in start..app.page.items.len() {
         if out.len() >= 100 { break }
@@ -368,6 +379,7 @@ priv fn activate(mut app: App) {
         }
         .Album => open(mut app, "album:$id", "$name", uri)
         .Playlist => open(mut app, "playlist:$id", "$name", uri)
+        .Link => open(mut app, id, "$name", "")
         .Artist => open(mut app, "artist:$id", "$name", uri)
         .Device => {
             app.commands.push(Command.Transfer { device_id: id.clone(), name: name.clone() })
@@ -393,7 +405,7 @@ priv fn play_context(mut app: App) {
 priv fn on_item(mut app: App, what: u32) {
     let .Some(i) = current(app) else { return }
     let kind = app.page.items[i].kind
-    if kind == .Device || kind == .Folder { return }
+    if kind == .Device || kind == .Link || kind == .Folder { return }
     let uri = app.page.items[i].uri.clone()
     let name = app.page.items[i].name.clone()
     if what == 'a' {
@@ -419,26 +431,6 @@ priv fn pop_char(mut s: str) {
     s = s[0..at].clone()
 }
 
-pub fn push_scalar(mut s: str, code: u32) {
-    let b = std.bytes.Bytes.new()
-    if code < 128 {
-        b.push_byte(code.to_u8())
-    } else if code < 2048 {
-        b.push_byte((192 | (code >> 6)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    } else if code < 65536 {
-        b.push_byte((224 | (code >> 12)).to_u8())
-        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    } else {
-        b.push_byte((240 | (code >> 18)).to_u8())
-        b.push_byte((128 | ((code >> 12) & 63)).to_u8())
-        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
-        b.push_byte((128 | (code & 63)).to_u8())
-    }
-    s.push(b.to_str() ?? "")
-}
-
 /// A character the user typed, not a named key such as an arrow.
 priv fn printable(code: u32) -> bool {
     code >= 32 && code != 127 && !(code >= 57344 && code <= 63743) && code <= 1114111
@@ -451,7 +443,7 @@ priv fn edit_text(mut text: str, code: u32, ctrl: bool) -> bool {
         text = ""
     } else if !ctrl && printable(code) {
         if text.len() >= 120 { return false }
-        push_scalar(mut text, code)
+        std.text.push_scalar(mut text, code)
     } else {
         return false
     }
@@ -483,7 +475,7 @@ priv fn dialog_key(mut app: App, code: u32) {
 
 /// Moves to the view before or after this one, staying in the navigation.
 priv fn nav_step(mut app: App, down: bool) {
-    if down && app.tab < 7 { go_tab(mut app, app.tab + 1) }
+    if down && app.tab + 1 < TABS { go_tab(mut app, app.tab + 1) }
     else if !down && app.tab > 0 { go_tab(mut app, app.tab - 1) }
     app.nav = true
 }
@@ -572,10 +564,10 @@ pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     else if code == 'k' { move_by(mut app, 1, false) }
     else if code == 'g' || code == terminal.KEY_HOME { app.page.selected = 0; settle_selection(mut app) }
     else if code == 'G' || code == terminal.KEY_END { move_by(mut app, app.page.items.len(), true) }
-    else if code >= '1' && code <= '8' { go_tab(mut app, (code - '1').to_u64()) }
+    else if code >= '1' && code <= '9' { go_tab(mut app, (code - '1').to_u64()) }
     else if code == terminal.KEY_TAB {
         let back = (mods & terminal.MOD_SHIFT) != 0
-        go_tab(mut app, (app.tab + if back { 7 } else { 1 }) % 8)
+        go_tab(mut app, (app.tab + if back { TABS - 1 } else { 1 }) % TABS)
     }
     else if code == '/' {
         if app.tab != 0 || !app.back.is_empty() { go_tab(mut app, 0) }

@@ -1,8 +1,8 @@
 namespace bloodstream
 
-/// What a list row stands for.
+/// What a list row stands for. A `Link` opens the list whose key is its `id`.
 @derive(Copy, Eq)
-pub enum Kind { Header, Track, Episode, Artist, Album, Playlist, Folder, Device }
+pub enum Kind { Header, Track, Episode, Artist, Album, Playlist, Folder, Device, Link }
 
 /// One row in any list. A single shape for every Spotify object keeps one list widget.
 pub struct Item {

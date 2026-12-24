@@ -77,7 +77,7 @@ pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.
     app.cover_mode = covers
     app.commands.push(.Claim)
     // Open on the playlists.
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     flush_jobs(mut app, loads, commands)
 
     let status: i32 = 0

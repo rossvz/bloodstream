@@ -29,7 +29,7 @@ priv fn seen(app: App) -> str {
 
 priv fn in_folders() -> App {
     let app = App.new()
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     loaded(mut app, "playlists", arrange(ROOTLIST, mixes(["new", "d", "c", "b", "a"])))
     app
 }
@@ -87,7 +87,7 @@ test "the filter looks inside closed folders" {
 
 test "folders that arrive late keep the selection" {
     let app = App.new()
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     loaded(mut app, "playlists", mixes(["new", "d", "a"]))
     let _ = key(mut app, 'j', 0u8)
     app.loads.clear()

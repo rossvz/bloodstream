@@ -21,6 +21,7 @@ priv fn stub(path: str, status: u16, body: str) -> http.StubRoute {
 
 priv fn test_session(token: str) -> Session {
     Session {
+        names: ["desk"],
         cfg: Config { client_id: "id", dir: "/cfg", api_base: "https://api.test", accounts_base: "https://accounts.test" },
         tokens: Tokens { access_token: token.clone(), refresh_token: "r1", expires_at: 3600 },
     }
@@ -73,4 +74,114 @@ priv fn token_after_power_cut(seed: u64) -> str needs { std.sim.Disk } fails { s
 
 test "a power cut never loses the login" (seed: u64) {
     provide { std.sim.SimDisk } { assert token_after_power_cut(seed)? == "r2" }
+}
+
+/// A computer with the Spotify app installed: opening it puts the computer on Spotify's list.
+priv layer DeskComputer: std.sys.Process needs { http.ClientStubCtrl } {
+    fn run_status(_cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.add_route(stub("/me/player/devices", 200, "{\"devices\": [{\"id\": \"d1\", \"name\": \"Desk\"}]}"))
+        http.ClientStubCtrl.set_default_reply(.Some(http.StubReply.Ok { status: 204 }))
+        std.sys.Output { status: .Code(0), stdout: "", stderr: "" }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "/bin/bloodstream" }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+/// Every request but the lookups, as "METHOD path".
+priv fn sent() -> Vec<str> needs { http.ClientStubCtrl } {
+    let out: Vec<str> = []
+    for req in http.ClientStubCtrl.requests() {
+        if req.method == .Get { continue }
+        out.push(req.url.replace("https://api.test", ""))
+    }
+    out
+}
+
+test "playing opens Spotify here when it is not running" {
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(stub("/me/player/devices", 200, "{\"devices\": [{\"id\": \"m\", \"name\": \"Some Mac\", \"is_active\": true}]}"))
+        .with_default_reply(http.StubReply.Ok { status: 204 })
+    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs } {
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session("good"))
+        defer close_session(move session)
+        let _ = send_command(session, Command.PlayUris { uris: ["spotify:track:1"] })?
+        assert sent() == ["/me/player/play?device_id=d1"]
+    }
+}
+
+test "nothing plays through the Spotify app while the built-in player is away" {
+    // Spotify still lists the player from an earlier run, and the app is open and active.
+    let list = "{\"devices\": [{\"id\": \"app\", \"name\": \"Desk\", \"is_active\": true}, {\"id\": \"own\", \"name\": \"Desk (bloodstream)\"}]}"
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(stub("/me/player/devices", 200, list))
+        .with_default_reply(http.StubReply.Ok { status: 204 })
+    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs } {
+        let start = test_session("good")
+        start.target = "own"
+        start.engine_id = "own"
+        start.running = true
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(move start)
+        defer close_session(move session)
+        let refused = try { let _ = send_command(session, Command.PlayUris { uris: ["spotify:track:1"] })?; false } catch { ApiError { status, .. } => status == 404 }
+        assert refused
+        assert sent().is_empty()
+    }
+}
+
+test "commands reach Spotify in the order they were given" {
+    let spotify = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 204 })
+    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session("good"))
+        defer close_session(move session)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let jobs = std.sync.Channel.new<Command>(0)
+        defer std.sync.Channel.release(jobs)
+        let inbox = std.sync.Channel.new<Msg>(0)
+        defer std.sync.Channel.release(inbox)
+        let _ = jobs.try_send(.Pause)
+        let _ = jobs.try_send(Command.Volume { percent: 40 })
+        let _ = jobs.try_send(Command.Shuffle { on: true })
+        std.sync.Channel.close(jobs)
+        control_worker(jobs, inbox, wake.waker(), session)
+        assert sent() == ["/me/player/pause", "/me/player/volume?volume_percent=40", "/me/player/shuffle?state=true"]
+    }
+}
+
+test "loaders on separate threads answer every request once and renew the login once" {
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(stub("/api/token", 200, "{\"access_token\": \"new\", \"expires_in\": 3600}"))
+        .with_default_reply(http.StubReply.Ok { status: 200, body: std.bytes.of_str("{\"items\": []}") })
+    provide { http.Client.Stub(move spotify), std.sys.Clock.Test, std.sys.MemFs, std.tasks.PoolTasks, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+        // No access token yet, so all three want to renew the login at the same moment.
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session(""))
+        defer close_session(move session)
+        let wake = terminal.WakeChannel.open()
+        defer terminal.WakeChannel.close(move wake)
+        let jobs = std.sync.Channel.new<Load>(0)
+        defer std.sync.Channel.release(jobs)
+        let inbox = std.sync.Channel.new<Msg>(0)
+        defer std.sync.Channel.release(inbox)
+        let waker = wake.waker()
+        for i in 0..60 { let _ = jobs.try_send(Load { key: "album:$i" }) }
+        std.sync.Channel.close(jobs)
+        scope {
+            let a = fork { load_worker(jobs, inbox, waker, session) }
+            let b = fork { load_worker(jobs, inbox, waker, session) }
+            let c = fork { load_worker(jobs, inbox, waker, session) }
+            std.tasks.Task.join_ok(move a)
+            std.tasks.Task.join_ok(move b)
+            std.tasks.Task.join_ok(move c)
+        }
+        let seen: Set<str> = Set.new()
+        while inbox.try_recv() is .Ok(msg) {
+            if msg is .Loaded { key, .. } { assert seen.insert(key.clone()) }
+        }
+        assert seen.len() == 60
+        assert http.ClientStubCtrl.request_count() == 61
+    }
 }

@@ -25,8 +25,8 @@ pub fn fetch(session: std.sync.Mutex<Session>, job: Load) -> Msg needs { http.Cl
         Msg.Loaded { key: job.key.clone(), offset: job.offset, next, items: move items }
     } catch {
         ApiError { status, message } => {
-            let text = if status == 403 && job.key.starts_with("playlist:") {
-                "Spotify only lists tracks of playlists you own or collaborate on. Press P to play it."
+            let text = if (status == 403 || status == 404) && job.key.starts_with("playlist:") {
+                "Spotify does not share the songs of this playlist. Press P to play it."
             } else {
                 message.clone()
             }
