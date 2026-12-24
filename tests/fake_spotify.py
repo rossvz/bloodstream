@@ -118,6 +118,8 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, paged(lambda i: {"album": album(i)}, q, 3))
         if p == "/me/top/tracks":
             return self.reply(200, paged(track, q, 5))
+        if p == "/me/top/artists":
+            return self.reply(200, paged(artist, q, 5))
         if p == "/me/player/recently-played":
             return self.reply(200, {"items": [{"track": track(i)} for i in range(4)]})
         if p == "/me/player/queue":

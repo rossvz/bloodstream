@@ -4,9 +4,9 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 ![Liked songs, with the sidebar and album artwork on the left and the player along the bottom](docs/liked.png)
 
-Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
+Search as you type, discover new releases and playlists by genre, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `8` Devices; that lasts until you quit.
+Music plays on the computer you run bloodstream on. The sound comes from the Spotify desktop app, which bloodstream opens in the background when it is not running, or from a daemon such as `spotifyd`. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `9` Devices; that lasts until you quit.
 
 ## Requirements
 
@@ -76,7 +76,7 @@ The interface opens on your playlists, with the other views in the sidebar. Pres
 
 | Key | Action |
 |---|---|
-| `1`–`8`, `Tab`, `Shift-Tab` | Search, Playlists, Liked, Albums, Recent, Top, Queue, Devices |
+| `1`–`9`, `Tab`, `Shift-Tab` | Search, Discover, Playlists, Liked, Albums, Recent, Top, Queue, Devices |
 | `/` | type a search (`Esc` or `↓` leaves the field, `Tab` while typing cycles all, songs, artists, albums, playlists) |
 | `j` `k` `↑` `↓`, `g` `G`, `PgUp` `PgDn` | move |
 | `Enter` / `Esc`, `h` | play or open / back |
@@ -93,6 +93,10 @@ The interface opens on your playlists, with the other views in the sidebar. Pres
 The mouse works too: scroll, click to select, click again to open, click a view, a search filter or the play button.
 
 ![Search results grouped into songs, artists, albums and playlists](docs/search.png)
+
+### Discover
+
+Spotify gives personal apps no charts, recommendations or editorial playlists. Discover is built from what is left: albums released in the last two weeks, your top artists of the last four weeks, and playlists made by listeners, by genre or for what is trending. Each row is one entry in `discover.blood`.
 
 ### Album artwork
 
@@ -119,8 +123,8 @@ In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by
 - **Blood is early pre-alpha and its TLS library is unaudited.** Your Spotify tokens travel over it. The Blood authors say not to use it in production.
 - Spotify's rules for personal (development mode) apps:
   - Search returns 10 results per type at a time; more load as you scroll.
-  - Track lists are only available for playlists you own or collaborate on. Others still play with `P`.
-  - Artist top tracks and browse/new releases are not available.
+  - Spotify does not share the songs of some playlists, such as its own. `P` asks Spotify to play them anyway.
+  - Artist top tracks, charts and recommendations are not available.
 - HTTP proxies are not supported.
 
 ## Develop

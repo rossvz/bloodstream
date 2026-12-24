@@ -1,0 +1,41 @@
+namespace bloodstream
+
+// Spotify gives personal apps no charts, recommendations or editorial playlists, so apart from
+// the top artists everything here is a search.
+
+/// Name, description and list key (see `route`). A line without a key is a heading.
+priv const DISCOVER: [(str, str, str); 17] = [
+    ("Fresh", "", ""),
+    ("New releases", "Albums from the last two weeks", "search:album:tag:new"),
+    ("Trending playlists", "Made by listeners", "search:playlist:trending"),
+    ("Your top artists", "The last four weeks", "topartists"),
+    ("Genres", "", ""),
+    ("Ambient", "", "search:playlist:ambient"),
+    ("Classical", "", "search:playlist:classical"),
+    ("Country", "", "search:playlist:country"),
+    ("Electronic", "", "search:playlist:electronic"),
+    ("Folk", "", "search:playlist:folk"),
+    ("Hip-hop", "", "search:playlist:hip-hop"),
+    ("Indie", "", "search:playlist:indie"),
+    ("Jazz", "", "search:playlist:jazz"),
+    ("Metal", "", "search:playlist:metal"),
+    ("Pop", "", "search:playlist:pop"),
+    ("R&B and soul", "", "search:playlist:r&b soul"),
+    ("Rock", "", "search:playlist:rock"),
+];
+
+/// The rows of the Discover menu.
+pub fn discover_rows() -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..DISCOVER.len() {
+        let (name, about, key) = DISCOVER[i]
+        if key.is_empty() {
+            // An unnamed header is a blank line between sections.
+            if !out.is_empty() { out.push(Item { kind: .Header }) }
+            out.push(Item { kind: .Header, name: name.clone() })
+        } else {
+            out.push(Item { kind: .Link, id: key.clone(), name: name.clone(), sub: about.clone() })
+        }
+    }
+    out
+}

@@ -56,7 +56,7 @@ priv struct Frame {
 
 priv const SIDEBAR: u64 = 24u64;
 /// Rows of the sidebar taken by the views, the space around them and the player.
-priv const NAV_ROWS: u64 = 23u64;
+priv const NAV_ROWS: u64 = 24u64;
 /// The cover as wide as the sidebar's text. A cell is about twice as tall as wide.
 priv const COVER_ROWS: u64 = 9u64;
 
@@ -105,10 +105,10 @@ priv fn draw_sidebar(mut app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
             v.text("  bloodstream", .{ bold: true, foreground: p.text })
             blank(mut v, 1)
         }
-        for at in 0u64..8u64 {
-            if f.roomy && (at == 1 || at == 6) {
+        for at in 0u64..TABS {
+            if f.roomy && (at == 2 || at == 7) {
                 blank(mut v, 1)
-                v.text(if at == 1 { "  Library" } else { "  Playback" }, .{ foreground: p.muted })
+                v.text(if at == 2 { "  Library" } else { "  Playback" }, .{ foreground: p.muted })
             }
             nav_item(app, mut v, p, at)
         }
@@ -169,7 +169,7 @@ priv fn draw_tabs(app: App, mut v: tui.View<Msg>, p: Palette) {
         let room = v.width().to_u64()
         // The margins and gaps around the names.
         let used: u64 = 6
-        for at in first..8u64 {
+        for at in first..TABS {
             used += TAB_NAMES[at].len() + 2
             if used > room && at > app.tab { break }
             let on = app.tab == at
@@ -481,7 +481,7 @@ priv const HELP_LEFT: [(str, str); 13] = [
     ("← →", "Views, list"),
     ("g G", "Top, bottom"),
     ("Tab", "Next view"),
-    ("1 to 8", "Go to a view"),
+    ("1 to 9", "Go to a view"),
     ("R", "Reload"),
     ("t", "Theme"),
     ("q", "Quit"),

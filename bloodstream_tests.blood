@@ -98,7 +98,7 @@ test "late results for an old query do not replace the current list" {
 
 test "selection skips headers" {
     let app = App.new()
-    go_tab(mut app, 6)
+    go_tab(mut app, 7)
     let rows: Vec<Item> = [Item { kind: .Header, name: "Now playing" }]
     rows.append_move(songs(1))
     rows.push(Item { kind: .Header, name: "Up next" })
@@ -113,7 +113,7 @@ test "selection skips headers" {
 
 test "moving after the list shrinks does not crash" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     loaded(mut app, "liked", songs(20))
     app.page.selected = 19
     app.page.items = songs(2)
@@ -123,7 +123,7 @@ test "moving after the list shrinks does not crash" {
 
 test "enter in a plain list plays from the selected track on" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     loaded(mut app, "liked", songs(4))
     let _ = key(mut app, 'j', 0u8)
     let _ = key(mut app, terminal.KEY_ENTER, 0u8)
@@ -134,7 +134,7 @@ test "enter in a plain list plays from the selected track on" {
 
 test "opening a playlist and going back" {
     let app = App.new()
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     loaded(mut app, "playlists", [Item { kind: .Playlist, id: "p1", uri: "spotify:playlist:p1", name: "Mix" }])
     let _ = key(mut app, terminal.KEY_ENTER, 0u8)
     assert app.page.key == "playlist:p1"
@@ -145,7 +145,7 @@ test "opening a playlist and going back" {
 
 test "the filter narrows the list" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     loaded(mut app, "liked", songs(30))
     let _ = key(mut app, 'f', 0u8)
     type_text(mut app, "song 29")
@@ -169,7 +169,7 @@ test "non-ASCII input is kept whole" {
 
 test "the screen shows results and the player" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     loaded(mut app, "liked", songs(3))
     let _ = receive(mut app, Msg.Now { playing: Playing { active: true, is_playing: true, track: "Song 1", progress_ms: 5_000, duration_ms: 61_000, device: "Speaker" } })
     let screen = tui.TestApp.new<Msg>(100u16, 16u16)
@@ -182,7 +182,7 @@ test "the screen shows results and the player" {
 
 test "a very small terminal still draws" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     loaded(mut app, "liked", songs(3))
     let screen = tui.TestApp.new<Msg>(12u16, 3u16)
     screen.draw { mut v => draw(mut app, mut v) }
@@ -238,9 +238,9 @@ test "saved theme names are found, unknown ones fall back to the default" {
 
 test "clicking a view and a row" {
     let app = App.new()
-    // The sidebar: Liked is on the seventh line.
-    hit(mut app, 5u16, 7u16)
-    assert app.tab == 2
+    // The sidebar: Liked is on the eighth line.
+    hit(mut app, 5u16, 8u16)
+    assert app.tab == 3
     loaded(mut app, "liked", songs(5))
     // The list starts on the fourth line.
     hit(mut app, 40u16, 5u16)
@@ -251,7 +251,7 @@ test "clicking a view and a row" {
 }
 
 test "the list fits its space at every size" {
-    for tab in 0u64..3u64 {
+    for tab in [0u64, 2, 3] {
         for h in 3u64..40u64 {
             for w in [30u64, 71, 72, 120] {
                 let app = App.new()
@@ -269,7 +269,7 @@ test "the list fits its space at every size" {
 test "tab goes through the views both ways" {
     let app = App.new()
     let _ = key(mut app, terminal.KEY_TAB, terminal.MOD_SHIFT)
-    assert app.tab == 7
+    assert app.tab == TABS - 1
     let _ = key(mut app, terminal.KEY_TAB, 0u8)
     assert app.tab == 0
 }
@@ -297,20 +297,20 @@ test "leaving the search field selects the first result" {
 
 test "left and right move between the views and the list" {
     let app = App.new()
-    go_tab(mut app, 1)
+    go_tab(mut app, 2)
     loaded(mut app, "playlists", songs(3))
     let _ = key(mut app, terminal.KEY_LEFT, 0u8)
     let _ = key(mut app, terminal.KEY_DOWN, 0u8)
-    assert app.nav && app.tab == 2
+    assert app.nav && app.tab == 3
     loaded(mut app, "liked", songs(3))
     let _ = key(mut app, terminal.KEY_RIGHT, 0u8)
     let _ = key(mut app, terminal.KEY_DOWN, 0u8)
-    assert !app.nav && app.tab == 2 && app.page.selected == 1
+    assert !app.nav && app.tab == 3 && app.page.selected == 1
 }
 
 test "only shift and an arrow seeks" {
     let app = App.new()
-    go_tab(mut app, 2)
+    go_tab(mut app, 3)
     let _ = receive(mut app, Msg.Now { playing: Playing { active: true, progress_ms: 30_000, duration_ms: 60_000 } })
     let _ = key(mut app, terminal.KEY_RIGHT, 0u8)
     let _ = key(mut app, terminal.KEY_LEFT, 0u8)
@@ -387,4 +387,39 @@ test "covers are pictures only where the terminal can place them" {
     assert mode_in("xterm-256color", .Some("iTerm.app")) == .Quadrants
     assert mode_in("screen-256color", .None) == .Quadrants
     assert mode_in("dumb", .None) == .None
+}
+
+test "Discover opens lists made from searches, titled after their row" {
+    let app = App.new()
+    go_tab(mut app, 1)
+    assert app.loads.len() == 0 && app.page.items[app.page.selected].name == "New releases"
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.loads.len() == 1 && app.loads[0].key == "search:album:tag:new"
+    assert route(app.loads[0].key, 0) == "/search?q=tag%3Anew&type=album&limit=10&offset=0"
+    // Left before it arrives, it still has its title the next time.
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert app.page.key == "discover"
+    loaded(mut app, "search:album:tag:new", [Item { kind: .Album, id: "a", uri: "spotify:album:a", name: "Fresh" }])
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.page.title == "New releases" && app.page.items.len() == 1
+}
+
+test "an album left before it arrives still plays as an album" {
+    let app = App.new()
+    go_tab(mut app, 4)
+    loaded(mut app, "albums", [Item { kind: .Album, id: "a", uri: "spotify:album:a", name: "Fresh" }])
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    loaded(mut app, "album:a", songs(2))
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.page.title == "Fresh" && app.page.context == "spotify:album:a"
+}
+
+test "reloading a page that is not fetched asks for nothing" {
+    let app = App.new()
+    go_tab(mut app, 1)
+    let _ = key(mut app, 'R', 0u8)
+    go_tab(mut app, 0)
+    let _ = key(mut app, 'R', 0u8)
+    assert app.loads.len() == 0 && !app.page.loading
 }
