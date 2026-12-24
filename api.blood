@@ -8,6 +8,10 @@ pub struct Session {
     names: Vec<str> = [],
     /// Id of the device to play on, once found or picked.
     target: str = "",
+    /// Id of the built-in player, or "" when it is not set up.
+    engine_id: str = "",
+    /// Whether this process runs the built-in player.
+    running: bool = false,
 }
 
 pub struct ApiError { status: u16, message: str }

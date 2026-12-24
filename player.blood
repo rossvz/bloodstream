@@ -61,21 +61,47 @@ pub fn local_names(cfg: Config) -> Vec<str> needs { std.sys.Process } {
     out
 }
 
-/// Finds the device to play on, if Spotify lists it now.
-pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+/// Finds the device to play on, if Spotify lists it now. While the built-in player runs, that is
+/// the picked device or the player itself; otherwise the picked device or the Spotify app here.
+pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs, EngineSys } fails { ApiError } {
     let v = get_json(session, "/me/player/devices")?
     let devices: Vec<Item> = []
     parse_devices(v, mut devices)
+    let up = engine_up()
     session.with({ mut s =>
-        let found = choose_device(devices, s.target, s.names)
+        let none: Vec<str> = []
+        let found = if !s.running {
+            choose_device(devices, s.target, s.names)
+        } else if s.target != s.engine_id && choose_device(devices, s.target, none) is .Some(d) {
+            Option.Some(d)
+        } else if up || is_loopback_base(s.cfg.api_base) {
+            // Spotify may still list the player from a run that has ended, so it must be up too.
+            choose_device(devices, s.engine_id, none)
+        } else {
+            Option<Item>.None
+        }
         if found is .Some(d) { s.target = d.id.clone() }
         found
     })
 }
 
-/// Like `find_player`, but opens the Spotify app here when nothing suitable is listed.
-pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+/// Like `find_player`, but waits for the built-in player, or without one opens the Spotify app.
+pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, EngineSys } fails { ApiError } {
     if find_player(session)? is .Some(d) { return d }
+    let running: bool = session.with({ mut s => s.running })
+    let has_engine: bool = session.with({ mut s => !s.engine_id.is_empty() })
+    if running {
+        for _ in 0..OPEN_WAIT {
+            if engine_needs_login() { break }
+            std.sys.Clock.sleep(std.time.seconds(1))
+            if find_player(session)? is .Some(d) { return d }
+        }
+        let why = engine_message()
+        fail ApiError { status: 404, message: "Cannot play here yet: ${if why.is_empty() { "the player is still connecting" } else { why }}" }
+    }
+    if has_engine {
+        fail ApiError { status: 404, message: "Nothing here can play. Open the bloodstream interface first." }
+    }
     let name: str = session.with({ mut s => if s.names.is_empty() { "this computer" } else { s.names[0].clone() } })
     let opened = try { let _ = shell(OPEN_SCRIPT)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
     if !opened {

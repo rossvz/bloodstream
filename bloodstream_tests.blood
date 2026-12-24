@@ -388,3 +388,9 @@ test "covers are pictures only where the terminal can place them" {
     assert mode_in("screen-256color", .None) == .Quadrants
     assert mode_in("dumb", .None) == .None
 }
+
+test "the built-in player is not mistaken for the Spotify app" {
+    let devices: Vec<Item> = [device("e", engine_name(["arch"]), false), device("app", "arch", false)]
+    assert choose_device(devices, "", ["arch"]) is .Some(x) && x.id == "app"
+    assert choose_device(devices, "e", ["arch"]) is .Some(x) && x.id == "e"
+}
