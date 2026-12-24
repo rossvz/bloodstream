@@ -1,0 +1,582 @@
+namespace bloodstream
+
+pub const TAB_NAMES: [str; 8] = ["Search", "Playlists", "Liked", "Albums", "Recent", "Top", "Queue", "Devices"];
+priv const TAB_KEYS: [str; 8] = ["search:", "playlists", "liked", "albums", "recent", "top", "queue", "devices"];
+pub const FILTERS: [str; 5] = ["all", "track", "artist", "album", "playlist"];
+
+/// Rows above the list: tab bar and title line.
+pub const LIST_TOP: u64 = 2u64;
+/// Rows that are not the list.
+pub const CHROME: u64 = 6u64;
+
+priv const DEBOUNCE_NS: u64 = 180_000_000u64;
+
+@derive(Copy, Eq)
+pub enum Mode { Browse, Search, Filter }
+
+pub struct App {
+    page: Page,
+    /// Pages to return to with Esc.
+    back: Vec<Page> = [],
+    /// Finished pages by key, so revisits are instant.
+    cache: Map<str, Page>,
+    tab: u64 = 0,
+    mode: Mode = .Search,
+    query: str = "",
+    search_filter: u64 = 0,
+    search_due: u64 = 0,
+    filter: str = "",
+    playing: Playing = Playing {},
+    playing_at: u64 = 0,
+    now: u64 = 0,
+    next_poll: u64 = 0,
+    shown_second: u64 = 0,
+    toast: str = "",
+    toast_until: u64 = 0,
+    help: bool = false,
+    height: u64 = 24,
+    loads: Vec<Load> = [],
+    commands: Vec<Command> = [],
+}
+
+priv fn blank_page(key: str) -> Page {
+    Page { key: key.clone(), title: title_for(key), loading: false }
+}
+
+priv fn title_for(key: str) -> str {
+    let kind = key_kind(key)
+    if kind == "search" { "Search" }
+    else if kind == "playlists" { "Your playlists" }
+    else if kind == "liked" { "Liked songs" }
+    else if kind == "albums" { "Saved albums" }
+    else if kind == "recent" { "Recently played" }
+    else if kind == "top" { "Your top tracks" }
+    else if kind == "queue" { "Queue" }
+    else if kind == "devices" { "Devices" }
+    else { "" }
+}
+
+pub fn App.new() -> App {
+    App { page: blank_page("search:"), cache: Map.new() }
+}
+
+/// Indexes of the rows that pass the local filter.
+pub fn visible(app: App) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let m = fuzzy.Matcher.new(.Smart)
+    let needle = std.bytes.of_str(app.filter)
+    for i in 0..app.page.items.len() {
+        if app.filter.is_empty() {
+            out.push(i)
+        } else if app.page.items[i].kind != .Header {
+            let hay = "${app.page.items[i].name} ${app.page.items[i].sub}"
+            let bytes = std.bytes.of_str(hay)
+            if m.score_only(needle.view_of(), bytes.view_of()).is_some() { out.push(i) }
+        }
+    }
+    out
+}
+
+/// The selected row's index in `page.items`.
+pub fn current(app: App) -> Option<u64> {
+    let rows = visible(app)
+    if app.page.selected >= rows.len() { return .None }
+    let i = rows[app.page.selected]
+    if app.page.items[i].kind == .Header { .None } else { .Some(i) }
+}
+
+pub fn toast(mut app: App, text: str) {
+    app.toast = text.clone()
+    app.toast_until = app.now + 4_000_000_000
+}
+
+/// Moves the selection by one step in `down` direction, skipping headers.
+priv fn step(mut app: App, down: bool) {
+    let rows = visible(app)
+    if rows.is_empty() { return }
+    // The list may have shrunk under the selection.
+    let at: u64 = std.num.min(app.page.selected, rows.len() - 1)
+    while true {
+        if down {
+            if at + 1 >= rows.len() { return }
+            at += 1
+        } else {
+            if at == 0 { return }
+            at -= 1
+        }
+        if app.page.items[rows[at]].kind != .Header { break }
+    }
+    app.page.selected = at
+}
+
+priv fn move_by(mut app: App, n: u64, down: bool) {
+    for _ in 0..n { step(mut app, down) }
+    load_more(mut app)
+}
+
+/// Puts the selection on the first selectable row if it rests on a header or past the end.
+pub fn settle_selection(mut app: App) {
+    let rows = visible(app)
+    if rows.is_empty() { app.page.selected = 0; return }
+    if app.page.selected >= rows.len() { app.page.selected = rows.len() - 1 }
+    if app.page.items[rows[app.page.selected]].kind == .Header { step(mut app, true) }
+}
+
+/// Fetches the next page when the selection nears the end.
+priv fn load_more(mut app: App) {
+    if app.page.next == 0 || app.page.loading { return }
+    if app.page.selected + app.height < app.page.items.len() { return }
+    app.page.loading = true
+    app.loads.push(Load { key: app.page.key.clone(), offset: app.page.next })
+}
+
+priv fn request(mut app: App) {
+    app.page.loading = true
+    app.page.error = ""
+    app.loads.push(Load { key: app.page.key.clone() })
+}
+
+/// Lists whose contents change behind our back are refetched on every visit; the cached
+/// rows stay on screen meanwhile.
+priv fn volatile_key(key: str) -> bool { key == "queue" || key == "devices" || key == "recent" }
+
+/// Swaps in the page for `key`, from cache when possible.
+priv fn enter(mut app: App, key: str, title: str, context: str) {
+    let cached = app.cache.get_view(key).is_some()
+    let page = if app.cache.lookup(key) is .Some(p) { p.clone() } else {
+        Page { key: key.clone(), title: title.clone(), context: context.clone(), loading: false }
+    }
+    let old = std.mem.replace(mut app.page, move page)
+    remember(mut app, move old)
+    app.filter = ""
+    app.search_due = 0
+    let incomplete = app.page.loading
+    if key != "search:" && (!cached || incomplete || volatile_key(key)) { request(mut app) }
+}
+
+priv fn remember(mut app: App, move page: Page) {
+    if page.key.is_empty() || page.items.is_empty() { return }
+    let key = page.key.clone()
+    app.cache.insert(move key, move page)
+}
+
+pub fn go_tab(mut app: App, tab: u64) {
+    app.tab = tab
+    app.back.clear()
+    app.mode = .Browse
+    let key = if tab == 0 { search_key(app) } else { TAB_KEYS[tab].clone() }
+    enter(mut app, key, title_for(key), "")
+    if tab == 0 && app.query.is_empty() { app.mode = .Search }
+}
+
+priv fn open(mut app: App, key: str, title: str, context: str) {
+    let here = app.page.clone()
+    app.back.push(move here)
+    app.mode = .Browse
+    enter(mut app, key, title, context)
+}
+
+priv fn go_back(mut app: App) {
+    if !app.filter.is_empty() { app.filter = ""; settle_selection(mut app); return }
+    let .Some(prev) = (try app.back.pop()).ok() else { return }
+    let old = std.mem.replace(mut app.page, move prev)
+    remember(mut app, move old)
+}
+
+pub fn search_key(app: App) -> str {
+    if app.query.trim().is_empty() { return "search:" }
+    "search:${FILTERS[app.search_filter]}:${app.query.trim()}"
+}
+
+/// Shows results for the current query: at once when cached, else after a short pause.
+priv fn query_changed(mut app: App, at_once: bool) {
+    let key = search_key(app)
+    app.back.clear()
+    app.search_due = 0
+    // Keep finished results, so deleting back to an earlier query is instant.
+    if !app.page.loading && app.page.key != key { remember(mut app, app.page.clone()) }
+    if key == "search:" {
+        app.page = blank_page("search:")
+    } else if app.cache.lookup(key) is .Some(p) {
+        app.page = p.clone()
+    } else {
+        // Keep the old rows on screen until the new ones arrive.
+        app.page.key = key.clone()
+        app.page.next = 0
+        app.page.loading = true
+        app.page.error = ""
+        app.page.context = ""
+        app.search_due = if at_once { app.now } else { app.now + DEBOUNCE_NS }
+        if at_once { flush_search(mut app) }
+    }
+}
+
+priv fn flush_search(mut app: App) {
+    if app.search_due == 0 || app.now < app.search_due { return }
+    app.search_due = 0
+    app.loads.push(Load { key: app.page.key.clone() })
+}
+
+/// Playback position now, interpolated between polls.
+pub fn progress_ms(app: App) -> u64 {
+    let p = app.playing.progress_ms
+    if !app.playing.is_playing || app.now < app.playing_at { return p }
+    std.num.min(p + (app.now - app.playing_at) / 1_000_000, app.playing.duration_ms)
+}
+
+priv fn seek_to(mut app: App, ms: u64) {
+    app.playing.progress_ms = ms
+    app.playing_at = app.now
+    app.commands.push(Command.Seek { ms })
+}
+
+priv fn toggle_play(mut app: App) {
+    let at = progress_ms(app)
+    app.playing.progress_ms = at
+    app.playing_at = app.now
+    if app.playing.is_playing {
+        app.playing.is_playing = false
+        app.commands.push(.Pause)
+    } else {
+        app.playing.is_playing = true
+        app.commands.push(.Resume)
+    }
+}
+
+/// The URI list to play: the selected track and the tracks after it.
+priv fn uris_from(app: App, start: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in start..app.page.items.len() {
+        if out.len() >= 100 { break }
+        let kind = app.page.items[i].kind
+        if kind == .Track || kind == .Episode { out.push(app.page.items[i].uri.clone()) }
+    }
+    out
+}
+
+priv fn activate(mut app: App) {
+    let .Some(i) = current(app) else { return }
+    let kind = app.page.items[i].kind
+    let id = app.page.items[i].id.clone()
+    let uri = app.page.items[i].uri.clone()
+    let name = app.page.items[i].name.clone()
+    match kind {
+        .Track | .Episode => {
+            if app.page.context.is_empty() {
+                app.commands.push(Command.PlayUris { uris: uris_from(app, i) })
+            } else {
+                app.commands.push(Command.PlayContext { context: app.page.context.clone(), offset_uri: uri.clone() })
+            }
+            toast(mut app, "Playing $name")
+        }
+        .Album => open(mut app, "album:$id", "Album: $name", uri)
+        .Playlist => open(mut app, "playlist:$id", "Playlist: $name", uri)
+        .Artist => open(mut app, "artist:$id", "Albums by $name", uri)
+        .Device => {
+            app.commands.push(Command.Transfer { device_id: id.clone(), name: name.clone() })
+            toast(mut app, "Switching to $name")
+        }
+        .Header => ()
+    }
+}
+
+/// Plays the whole album, playlist or artist: the selected one, else the open page.
+priv fn play_context(mut app: App) {
+    let context = app.page.context.clone()
+    if current(app) is .Some(i) {
+        let kind = app.page.items[i].kind
+        if kind == .Album || kind == .Playlist || kind == .Artist { context = app.page.items[i].uri.clone() }
+    }
+    if context.is_empty() { return }
+    app.commands.push(Command.PlayContext { context: move context, offset_uri: "" })
+    toast(mut app, "Playing")
+}
+
+priv fn on_item(mut app: App, what: u32) {
+    let .Some(i) = current(app) else { return }
+    let kind = app.page.items[i].kind
+    if kind == .Device { return }
+    let uri = app.page.items[i].uri.clone()
+    let name = app.page.items[i].name.clone()
+    if what == 'a' {
+        if kind == .Track || kind == .Episode {
+            app.commands.push(Command.Queue { uri: move uri, name: move name })
+        } else {
+            toast(mut app, "Only tracks and episodes can be queued")
+        }
+    } else if what == 'l' {
+        app.commands.push(Command.Save { uri: move uri, name: move name })
+    } else {
+        app.commands.push(Command.Unsave { uri: move uri, name: move name })
+    }
+}
+
+priv fn next_repeat(mode: str) -> str {
+    if mode == "off" { "context" } else if mode == "context" { "track" } else { "off" }
+}
+
+priv fn pop_char(mut s: str) {
+    if s.is_empty() { return }
+    let at = s.floor_char_boundary(s.len() - 1)
+    s = s[0..at].clone()
+}
+
+pub fn push_scalar(mut s: str, code: u32) {
+    let b = std.bytes.Bytes.new()
+    if code < 128 {
+        b.push_byte(code.to_u8())
+    } else if code < 2048 {
+        b.push_byte((192 | (code >> 6)).to_u8())
+        b.push_byte((128 | (code & 63)).to_u8())
+    } else if code < 65536 {
+        b.push_byte((224 | (code >> 12)).to_u8())
+        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
+        b.push_byte((128 | (code & 63)).to_u8())
+    } else {
+        b.push_byte((240 | (code >> 18)).to_u8())
+        b.push_byte((128 | ((code >> 12) & 63)).to_u8())
+        b.push_byte((128 | ((code >> 6) & 63)).to_u8())
+        b.push_byte((128 | (code & 63)).to_u8())
+    }
+    s.push(b.to_str() ?? "")
+}
+
+/// A character the user typed, not a named key such as an arrow.
+priv fn printable(code: u32) -> bool {
+    code >= 32 && code != 127 && !(code >= 57344 && code <= 63743) && code <= 1114111
+}
+
+priv fn edit_text(mut text: str, code: u32, ctrl: bool) -> bool {
+    if code == terminal.KEY_BACKSPACE || code == 8 {
+        pop_char(mut text)
+    } else if ctrl && (code == 'u' || code == 'w') {
+        text = ""
+    } else if !ctrl && printable(code) {
+        if text.len() >= 120 { return false }
+        push_scalar(mut text, code)
+    } else {
+        return false
+    }
+    true
+}
+
+/// Handles a key press. Returns false to quit.
+pub fn key(mut app: App, code: u32, mods: u8) -> bool {
+    let ctrl = (mods & terminal.MOD_CTRL) != 0
+    if ctrl && code == 'c' { return false }
+    if app.help { app.help = false; return true }
+
+    if code == terminal.KEY_DOWN || (ctrl && code == 'n') {
+        if app.mode != .Browse { app.mode = .Browse; settle_selection(mut app) } else { move_by(mut app, 1, true) }
+        return true
+    }
+    if code == terminal.KEY_UP || (ctrl && code == 'p') { move_by(mut app, 1, false); return true }
+    if code == terminal.KEY_PAGE_DOWN || (ctrl && code == 'd') { move_by(mut app, app.height / 2, true); return true }
+    if code == terminal.KEY_PAGE_UP || (ctrl && code == 'u' && app.mode == .Browse) { move_by(mut app, app.height / 2, false); return true }
+
+    if app.mode == .Search {
+        if code == terminal.KEY_ESCAPE {
+            app.mode = .Browse
+        } else if code == terminal.KEY_ENTER {
+            app.mode = .Browse
+            flush_now(mut app)
+            settle_selection(mut app)
+        } else if code == terminal.KEY_TAB {
+            app.search_filter = (app.search_filter + 1) % 5
+            query_changed(mut app, true)
+        } else if edit_text(mut app.query, code, ctrl) {
+            query_changed(mut app, false)
+        }
+        return true
+    }
+    if app.mode == .Filter {
+        if code == terminal.KEY_ESCAPE {
+            app.filter = ""
+            app.mode = .Browse
+        } else if code == terminal.KEY_ENTER {
+            app.mode = .Browse
+        } else if edit_text(mut app.filter, code, ctrl) {
+            app.page.selected = 0
+        }
+        settle_selection(mut app)
+        return true
+    }
+
+    if code == 'q' { return false }
+    if code == '?' { app.help = true }
+    else if code == 'j' { move_by(mut app, 1, true) }
+    else if code == 'k' { move_by(mut app, 1, false) }
+    else if code == 'g' || code == terminal.KEY_HOME { app.page.selected = 0; settle_selection(mut app) }
+    else if code == 'G' || code == terminal.KEY_END { move_by(mut app, app.page.items.len(), true) }
+    else if code >= '1' && code <= '8' { go_tab(mut app, (code - '1').to_u64()) }
+    else if code == terminal.KEY_TAB {
+        if app.tab == 0 && app.back.is_empty() && !app.query.is_empty() {
+            app.search_filter = (app.search_filter + 1) % 5
+            query_changed(mut app, true)
+        } else {
+            go_tab(mut app, (app.tab + 1) % 8)
+        }
+    }
+    else if code == '/' {
+        if app.tab != 0 || !app.back.is_empty() { go_tab(mut app, 0) }
+        app.mode = .Search
+    }
+    else if code == 'f' { app.mode = .Filter }
+    else if code == terminal.KEY_ENTER { activate(mut app) }
+    else if code == terminal.KEY_ESCAPE || code == terminal.KEY_BACKSPACE || code == 'h' { go_back(mut app) }
+    else if code == ' ' { toggle_play(mut app) }
+    else if code == 'n' { app.commands.push(.Next) }
+    else if code == 'p' { app.commands.push(.Previous) }
+    else if code == 'P' { play_context(mut app) }
+    else if code == 'a' || code == 'l' || code == 'L' { on_item(mut app, code) }
+    else if code == 'R' { request(mut app) }
+    else if code == terminal.KEY_RIGHT && app.playing.active {
+        seek_to(mut app, std.num.min(progress_ms(app) + 10_000, app.playing.duration_ms))
+    } else if code == terminal.KEY_LEFT && app.playing.active {
+        let at = progress_ms(app)
+        seek_to(mut app, if at > 10_000 { at - 10_000 } else { 0 })
+    } else if (code == '+' || code == '=' || code == '-') && app.playing.active {
+        let v = app.playing.volume
+        let to = if code == '-' { if v > 5 { v - 5 } else { 0 } } else { std.num.min(v + 5, 100) }
+        app.playing.volume = to
+        app.commands.push(Command.Volume { percent: to })
+        toast(mut app, "Volume $to%")
+    } else if code == 's' {
+        app.playing.shuffle = !app.playing.shuffle
+        app.commands.push(Command.Shuffle { on: app.playing.shuffle })
+        toast(mut app, if app.playing.shuffle { "Shuffle on" } else { "Shuffle off" })
+    } else if code == 'r' {
+        app.playing.repeat = next_repeat(app.playing.repeat)
+        app.commands.push(Command.Repeat { mode: app.playing.repeat.clone() })
+        toast(mut app, "Repeat ${app.playing.repeat}")
+    }
+    true
+}
+
+priv fn flush_now(mut app: App) {
+    if app.search_due != 0 {
+        app.search_due = app.now
+        flush_search(mut app)
+    }
+}
+
+pub fn paste(mut app: App, text: str) {
+    if app.mode == .Browse { return }
+    for c in text.chars() {
+        if !printable(c) { continue }
+        if app.mode == .Search { let _ = edit_text(mut app.query, c, false) }
+        else { let _ = edit_text(mut app.filter, c, false) }
+    }
+    if app.mode == .Search { query_changed(mut app, false) } else { settle_selection(mut app) }
+}
+
+priv fn fill(mut page: Page, offset: u64, next: u64, move items: Vec<Item>) {
+    if offset == 0 {
+        page.items = move items
+    } else {
+        page.items.append_move(move items)
+    }
+    page.next = next
+    page.loading = false
+    page.error = ""
+}
+
+/// Applies a message from a worker or the clock. Returns true when the screen changed.
+pub fn receive(mut app: App, move msg: Msg) -> bool {
+    match move msg {
+        .Tick => return tick(mut app),
+        .Loaded { key, offset, next, items } => {
+            // A reply for a page no longer shown only updates the cache or the back stack.
+            if app.page.key == key {
+                fill(mut app.page, offset, next, move items)
+                if offset == 0 && app.page.selected >= app.page.items.len() { app.page.selected = 0 }
+                settle_selection(mut app)
+                if app.mode == .Search { app.page.selected = 0 }
+                // Keep going until the screen is full.
+                load_more(mut app)
+            } else {
+                for page in mut app.back {
+                    if page.key == key { fill(mut page, offset, next, items.clone()) }
+                }
+                if offset == 0 {
+                    let page = Page { key: key.clone(), title: title_for(key), loading: false }
+                    if app.cache.lookup(key) is .Some(old) {
+                        page.title = old.title.clone()
+                        page.context = old.context.clone()
+                        page.selected = std.num.min(old.selected, items.len())
+                    }
+                    fill(mut page, 0, next, move items)
+                    app.cache.insert(key.clone(), move page)
+                }
+            }
+        }
+        .Failed { key, message } => {
+            if app.page.key == key {
+                app.page.loading = false
+                app.page.error = message.clone()
+                app.page.next = 0
+            }
+        }
+        .Now { playing } => {
+            let changed = app.playing.uri != playing.uri
+            app.playing = playing.clone()
+            app.playing_at = app.now
+            if changed && app.page.key == "queue" && !app.page.loading { request(mut app) }
+        }
+        .Toast { text } => toast(mut app, text),
+    }
+    true
+}
+
+priv fn tick(mut app: App) -> bool {
+    let changed = false
+    flush_search(mut app)
+    if app.now >= app.next_poll {
+        let wait: u64 = if app.playing.is_playing { 3_000_000_000 } else { 6_000_000_000 }
+        app.next_poll = app.now + wait
+        app.commands.push(.Refresh)
+    }
+    // Ask again as soon as the current track should have ended.
+    if app.playing.is_playing && app.playing.duration_ms > 0 && progress_ms(app) >= app.playing.duration_ms {
+        app.playing.is_playing = false
+        app.next_poll = app.now + 700_000_000
+    }
+    if !app.toast.is_empty() && app.now >= app.toast_until {
+        app.toast = ""
+        changed = true
+    }
+    let second = progress_ms(app) / 1000
+    if second != app.shown_second {
+        app.shown_second = second
+        changed = true
+    }
+    changed
+}
+
+/// Wheel and click support.
+pub fn mouse(mut app: App, kind: u8, button: u8, col: u64, row: u64) {
+    if kind == terminal.MOUSE_SCROLL_DOWN { move_by(mut app, 3, true); return }
+    if kind == terminal.MOUSE_SCROLL_UP { move_by(mut app, 3, false); return }
+    if kind != terminal.MOUSE_PRESS || button != 0 { return }
+    if row == 0 {
+        let x: u64 = 0
+        for t in 0u64..8u64 {
+            let w = TAB_NAMES[t].len() + 4
+            if col >= x && col < x + w { go_tab(mut app, t); return }
+            x += w
+        }
+        return
+    }
+    if row < LIST_TOP || row >= LIST_TOP + app.height { return }
+    let rows = visible(app)
+    let at = app.page.top + row - LIST_TOP
+    if at >= rows.len() || app.page.items[rows[at]].kind == .Header { return }
+    // A click selects; a click on the selected row opens or plays it.
+    if app.page.selected == at {
+        app.mode = .Browse
+        activate(mut app)
+    } else {
+        app.page.selected = at
+        app.mode = .Browse
+    }
+}

@@ -1,0 +1,195 @@
+namespace bloodstream
+
+pub fn clock_text(ms: u64) -> str {
+    let s = ms / 1000
+    let sec = s % 60
+    let pad = if sec < 10 { "0" } else { "" }
+    "${s / 60}:$pad$sec"
+}
+
+priv fn green() -> tui.Color { tui.Color.rgb(30u8, 215u8, 96u8) }
+priv fn muted() -> tui.Color { tui.Color.rgb(140u8, 140u8, 140u8) }
+priv fn band() -> tui.Color { tui.Color.rgb(45u8, 55u8, 50u8) }
+priv fn warn() -> tui.Color { tui.Color.rgb(240u8, 120u8, 100u8) }
+
+priv fn icon(kind: Kind) -> str {
+    match kind {
+        .Track => "♪ "
+        .Episode => "◉ "
+        .Artist => "☺ "
+        .Album => "◎ "
+        .Playlist => "≡ "
+        .Device => "▣ "
+        .Header => ""
+    }
+}
+
+priv fn draw_tabs(app: App, mut v: tui.View<Msg>) {
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        for t in 0u64..8u64 {
+            let label = " ${t + 1}:${TAB_NAMES[t]} "
+            if t == app.tab {
+                v.text(label, .{ reverse: true, bold: true, foreground: green() })
+            } else {
+                v.text(label, .{ foreground: muted() })
+            }
+        }
+    }
+}
+
+priv fn draw_title(app: App, mut v: tui.View<Msg>) {
+    v.row(tui.Box { width: .Fill, gap: 1u8 }) { mut v =>
+        if app.tab == 0 && app.back.is_empty() {
+            let cursor = if app.mode == .Search { "▏" } else { "" }
+            v.text(" Search:", .{ bold: true, foreground: green() })
+            v.text_untrusted("${app.query}$cursor", .{ width: .Fill })
+            for f in 0u64..5u64 {
+                if f == app.search_filter { v.text(FILTERS[f], .{ underline: true, bold: true }) }
+                else { v.text(FILTERS[f], .{ foreground: muted() }) }
+            }
+        } else {
+            v.text_untrusted(" ${app.page.title}", .{ bold: true, foreground: green(), width: .Fill })
+        }
+        if app.mode == .Filter || !app.filter.is_empty() {
+            let cursor = if app.mode == .Filter { "▏" } else { "" }
+            v.text_untrusted("filter: ${app.filter}$cursor", .{ reverse: true })
+        }
+        let status = if app.page.loading { "loading… " } else { "" }
+        v.text(status, .{ foreground: muted() })
+    }
+}
+
+priv fn draw_row(app: App, mut v: tui.View<Msg>, i: u64, selected: bool) {
+    let kind = app.page.items[i].kind
+    if kind == .Header {
+        v.text_untrusted(" ${app.page.items[i].name}", .{ bold: true, foreground: muted() })
+        return
+    }
+    let bg = if selected { band() } else { tui.Color.default() }
+    let playing = app.playing.active && !app.page.items[i].uri.is_empty() && app.page.items[i].uri == app.playing.uri
+    let fg = if playing { green() } else { tui.Color.default() }
+    let mark = if selected { "▌" } else { " " }
+    v.row(tui.Box { width: .Fill, gap: 1u8, background: bg }) { mut v =>
+        v.text(mark, .{ foreground: green() })
+        v.text(icon(kind), .{ foreground: if playing { green() } else { muted() } })
+        v.text_untrusted(app.page.items[i].name, .{ width: .FillWeight(5u8), foreground: fg, bold: selected })
+        v.text_untrusted(app.page.items[i].sub, .{ width: .FillWeight(3u8), foreground: muted() })
+        if v.width() >= 90 {
+            v.text_untrusted(app.page.items[i].info, .{ width: .FillWeight(3u8), foreground: muted() })
+        }
+        let time = if app.page.items[i].duration_ms > 0 { clock_text(app.page.items[i].duration_ms) } else { "" }
+        v.text(time, .{ width: .Fixed(6u16), align: .End, foreground: muted() })
+    }
+}
+
+priv fn draw_list(mut app: App, mut v: tui.View<Msg>) {
+    let rows = visible(app)
+    let h = app.height
+    // Keep the selection in the window.
+    if app.page.selected < app.page.top { app.page.top = app.page.selected }
+    if app.page.selected >= app.page.top + h { app.page.top = app.page.selected + 1 - h }
+    if rows.len() <= h { app.page.top = 0 }
+    // Show the header above the first item.
+    if app.page.top == 1 && app.page.selected < h { app.page.top = 0 }
+    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+        if !app.page.error.is_empty() {
+            v.text_untrusted(" ${app.page.error}", .{ foreground: warn(), wrap: true, width: .Fill })
+        } else if rows.is_empty() {
+            let hint = if app.page.loading { " Loading…" }
+                else if app.page.key == "search:" { " Type to search Spotify. Tab changes the filter." }
+                else if app.page.key == "devices" { " No devices. Open Spotify on a phone or computer, then press R." }
+                else { " Nothing here." }
+            v.text(hint, .{ foreground: muted() })
+        } else {
+            let end = std.num.min(app.page.top + h, rows.len())
+            for at in app.page.top..end {
+                draw_row(app, mut v, rows[at], at == app.page.selected && app.mode != .Search)
+            }
+        }
+    }
+}
+
+priv fn repeated(s: str, n: u64) -> str {
+    let out = ""
+    for _ in 0..n { out.push(s) }
+    out
+}
+
+priv fn draw_player(app: App, mut v: tui.View<Msg>) {
+    let p = app.playing.active
+    v.row(tui.Box { width: .Fill, gap: 1u8 }) { mut v =>
+        if p {
+            v.text(if app.playing.is_playing { " ▶" } else { " ⏸" }, .{ foreground: green() })
+            v.text_untrusted(app.playing.track, .{ bold: true })
+            v.text_untrusted(app.playing.artists, .{ foreground: muted(), width: .Fill })
+        } else {
+            v.text(" Nothing playing", .{ foreground: muted() })
+        }
+    }
+    let at = progress_ms(app)
+    let total = if p { app.playing.duration_ms } else { 0 }
+    let width = v.width().to_u64()
+    let bar = if width > 18 { width - 16 } else { 2 }
+    let done = if total > 0 { std.num.min(at * bar / total, bar) } else { 0 }
+    v.row(tui.Box { width: .Fill }) { mut v =>
+        v.text(" ${clock_text(at)} ", .{ foreground: muted() })
+        v.text(repeated("━", done), .{ foreground: green() })
+        v.text(repeated("─", bar - done), .{ foreground: muted() })
+        v.text(" ${clock_text(total)}", .{ foreground: muted() })
+    }
+    v.row(tui.Box { width: .Fill, gap: 2u8 }) { mut v =>
+        if !app.toast.is_empty() {
+            v.text_untrusted(" ${app.toast}", .{ foreground: green(), width: .Fill })
+        } else {
+            let keys = match app.mode {
+                .Search => " type to search  ↓ results  tab filter  esc done  ctrl-c quit",
+                .Filter => " type to filter  enter keep  esc clear",
+                .Browse => " space play  / search  enter open  ? help  q quit",
+            }
+            v.text(keys, .{ foreground: muted(), width: .Fill })
+        }
+        if p {
+            let shuffle = if app.playing.shuffle { "shuffle" } else { "" }
+            let repeat = if app.playing.repeat == "off" { "" } else { "repeat:${app.playing.repeat}" }
+            v.text(shuffle, .{ foreground: green() })
+            v.text_untrusted(repeat, .{ foreground: green() })
+            v.text_untrusted("${app.playing.device} ${app.playing.volume}% ", .{ foreground: muted() })
+        }
+    }
+}
+
+priv const HELP: [str; 16] = [
+    " 1-8 / Tab   switch view            /        search (Tab: change filter)",
+    " j k ↑ ↓     move                   g G      top / bottom",
+    " Enter       play or open           Esc h    back",
+    " P           play whole album, playlist or artist",
+    " f           filter the list        R        reload",
+    "",
+    " space       play / pause           n p      next / previous",
+    " ← →         seek 10 seconds        + -      volume",
+    " s           shuffle                r        repeat",
+    " a           add to queue",
+    " l           save to library        L        remove from library",
+    "",
+    " Playback needs Spotify Premium and a running Spotify device.",
+    " Pick one under 8:Devices.",
+    "",
+    " Any key closes this help.",
+];
+
+pub fn draw(mut app: App, mut v: tui.View<Msg>) {
+    let rows = v.height().to_u64()
+    app.height = if rows > CHROME { rows - CHROME + 1 } else { 1 }
+    v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+        draw_tabs(app, mut v)
+        draw_title(app, mut v)
+        if app.help {
+            v.col(tui.Box { width: .Fill, height: .Fill }) { mut v =>
+                for i in 0u64..16u64 { v.text(HELP[i], .{}) }
+            }
+        } else {
+            draw_list(mut app, mut v)
+        }
+        draw_player(app, mut v)
+    }
+}

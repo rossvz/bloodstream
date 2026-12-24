@@ -1,0 +1,76 @@
+name: release
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_VERSION: 0.0.22
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: linux-x86_64
+          - os: ubuntu-24.04-arm
+            target: linux-arm64
+            # The default arm64 CPU baseline excludes older boards.
+            cpu: generic
+          - os: macos-15
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/anomalyco/blood/v$BLOOD_VERSION/tools/install/install.sh" -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version "$BLOOD_VERSION"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Fetch dependencies
+        run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - name: Build
+        env:
+          CPU: ${{ matrix.cpu }}
+        run: |
+          if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
+          blood build bloodstream.main --release -o bloodstream
+          ./bloodstream --version
+      - name: Package
+        run: |
+          mkdir dist
+          tar -czf "dist/bloodstream-${{ matrix.target }}.tar.gz" bloodstream README.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bloodstream-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v0.1.${{ github.run_number }}
+        run: |
+          cd dist
+          sha256sum *.tar.gz > SHA256SUMS.txt
+          gh release create "$TAG" *.tar.gz SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "$TAG" --generate-notes --latest

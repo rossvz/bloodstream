@@ -1,0 +1,132 @@
+namespace bloodstream
+
+// Tolerant accessors: Spotify leaves fields out or sends null, and neither is an error here.
+
+pub fn jstr(v: std.json.Value, key: str) -> str {
+    let .Some(f) = v.get_view(key) else { return "" }
+    f.as_str() ?? ""
+}
+
+pub fn jnum(v: std.json.Value, key: str) -> u64 {
+    let .Some(f) = v.get_view(key) else { return 0 }
+    f.as_u64() ?? 0
+}
+
+pub fn jbool(v: std.json.Value, key: str) -> bool {
+    let .Some(f) = v.get_view(key) else { return false }
+    f.as_bool() ?? false
+}
+
+priv fn join_names(v: std.json.Value) -> str {
+    let out = ""
+    let .Some(list) = v.get_view("artists") else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(a) {
+            if !out.is_empty() { out.push(", ") }
+            out.push(jstr(a, "name"))
+        }
+    }
+    out
+}
+
+priv fn nested_str(v: std.json.Value, outer: str, key: str) -> str {
+    let .Some(o) = v.get_view(outer) else { return "" }
+    jstr(o, key)
+}
+
+priv fn year(date: str) -> str {
+    if date.len() >= 4 && date.is_char_boundary(4) { date[0..4].clone() } else { "" }
+}
+
+/// Turns any Spotify object (or a wrapper holding one) into a row.
+pub fn parse_item(v: std.json.Value) -> Option<Item> {
+    if !v.is_object() { return .None }
+    // Saved, playlist, history and saved-album entries wrap the object.
+    if v.get_view("item") is .Some(x) { if x.is_object() { return parse_item(x) } }
+    if v.get_view("track") is .Some(x) { if x.is_object() { return parse_item(x) } }
+    if v.get_view("album") is .Some(x) { if jstr(v, "type").is_empty() { return parse_item(x) } }
+    let kind = jstr(v, "type")
+    let item = Item {
+        kind: .Track,
+        id: jstr(v, "id"),
+        uri: jstr(v, "uri"),
+        name: jstr(v, "name"),
+        duration_ms: jnum(v, "duration_ms"),
+    }
+    if item.name.is_empty() { return .None }
+    if kind == "track" {
+        item.sub = join_names(v)
+        item.info = nested_str(v, "album", "name")
+    } else if kind == "episode" {
+        item.kind = .Episode
+        item.sub = nested_str(v, "show", "name")
+    } else if kind == "artist" {
+        item.kind = .Artist
+        item.sub = "Artist"
+    } else if kind == "album" {
+        item.kind = .Album
+        item.sub = join_names(v)
+        item.info = year(jstr(v, "release_date"))
+    } else if kind == "playlist" {
+        item.kind = .Playlist
+        item.sub = nested_str(v, "owner", "display_name")
+        let count = nested_count(v)
+        if count > 0 { item.info = "$count tracks" }
+    } else {
+        return .None
+    }
+    .Some(item)
+}
+
+priv fn nested_count(v: std.json.Value) -> u64 {
+    if v.get_view("items") is .Some(x) { return jnum(x, "total") }
+    if v.get_view("tracks") is .Some(x) { return jnum(x, "total") }
+    0
+}
+
+/// Appends every readable entry of the array `v[key]`.
+pub fn parse_list(v: std.json.Value, key: str, mut out: Vec<Item>) {
+    let .Some(list) = v.get_view(key) else { return }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(x) {
+            if parse_item(x) is .Some(item) { out.push(move item) }
+        }
+    }
+}
+
+pub fn parse_devices(v: std.json.Value, mut out: Vec<Item>) {
+    let .Some(list) = v.get_view("devices") else { return }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(d) {
+            let active = jbool(d, "is_active")
+            out.push(Item {
+                kind: .Device,
+                id: jstr(d, "id"),
+                name: jstr(d, "name"),
+                sub: jstr(d, "type"),
+                info: if active { "active" } else { "" },
+            })
+        }
+    }
+}
+
+pub fn parse_playing(v: std.json.Value) -> Playing {
+    let p = Playing {
+        active: true,
+        is_playing: jbool(v, "is_playing"),
+        progress_ms: jnum(v, "progress_ms"),
+        shuffle: jbool(v, "shuffle_state"),
+        repeat: jstr(v, "repeat_state"),
+        device: nested_str(v, "device", "name"),
+    }
+    if v.get_view("device") is .Some(d) { p.volume = jnum(d, "volume_percent") }
+    if v.get_view("item") is .Some(x) {
+        if parse_item(x) is .Some(item) {
+            p.track = item.name.clone()
+            p.artists = item.sub.clone()
+            p.uri = item.uri.clone()
+            p.duration_ms = item.duration_ms
+        }
+    }
+    p
+}

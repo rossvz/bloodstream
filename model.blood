@@ -1,0 +1,80 @@
+namespace bloodstream
+
+/// What a list row stands for.
+@derive(Copy, Eq)
+pub enum Kind { Header, Track, Episode, Artist, Album, Playlist, Device }
+
+/// One row in any list. A single shape for every Spotify object keeps one list widget.
+pub struct Item {
+    kind: Kind,
+    id: str = "",
+    uri: str = "",
+    name: str = "",
+    sub: str = "",
+    info: str = "",
+    duration_ms: u64 = 0,
+}
+
+/// A screen of items. `key` says how to load it (see `route`).
+pub struct Page {
+    key: str,
+    title: str,
+    items: Vec<Item> = [],
+    selected: u64 = 0,
+    top: u64 = 0,
+    /// Offset of the next page to fetch, or 0 when the list is complete.
+    next: u64 = 0,
+    loading: bool = true,
+    /// Album or playlist URI, so playback continues through it.
+    context: str = "",
+    error: str = "",
+}
+
+/// Snapshot of the player.
+pub struct Playing {
+    active: bool = false,
+    is_playing: bool = false,
+    track: str = "",
+    artists: str = "",
+    uri: str = "",
+    progress_ms: u64 = 0,
+    duration_ms: u64 = 0,
+    shuffle: bool = false,
+    repeat: str = "off",
+    device: str = "",
+    volume: u64 = 0,
+}
+
+/// A player command, run in order by the control worker.
+pub enum Command {
+    Refresh,
+    PlayContext { context: str, offset_uri: str },
+    PlayUris { uris: Vec<str> },
+    Resume,
+    Pause,
+    Next,
+    Previous,
+    Seek { ms: u64 },
+    Volume { percent: u64 },
+    Shuffle { on: bool },
+    Repeat { mode: str },
+    Queue { uri: str, name: str },
+    Save { uri: str, name: str },
+    Unsave { uri: str, name: str },
+    Transfer { device_id: str, name: str },
+}
+
+/// A list fetch, run by the loader workers.
+pub struct Load {
+    key: str,
+    offset: u64 = 0,
+}
+
+/// What workers and the clock send to the interface.
+pub enum Msg {
+    Tick,
+    Loaded { key: str, offset: u64, next: u64, items: Vec<Item> },
+    Failed { key: str, message: str },
+    Now { playing: Playing },
+    Toast { text: str },
+}

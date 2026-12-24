@@ -1,0 +1,183 @@
+namespace bloodstream
+
+priv fn json(text: str) -> std.json.Value {
+    (try std.json.Value.parse(text)).ok() ?? std.json.Value.Null
+}
+
+priv fn songs(n: u64) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for i in 0..n {
+        out.push(Item { kind: .Track, id: "t$i", uri: "spotify:track:t$i", name: "Song $i", sub: "Band", duration_ms: 61_000 })
+    }
+    out
+}
+
+priv fn loaded(mut app: App, key: str, move items: Vec<Item>) {
+    let _ = receive(mut app, Msg.Loaded { key: key.clone(), offset: 0, next: 0, items: move items })
+}
+
+priv fn type_text(mut app: App, text: str) {
+    for c in text.chars() { let _ = key(mut app, c, 0u8) }
+}
+
+test "PKCE challenge matches the RFC 7636 example" {
+    assert pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+}
+
+test "query parameters are read and decoded" {
+    let target = "/callback?code=a%2Fb&state=xyz"
+    assert query_param(target, "code") == Option.Some("a/b")
+    assert query_param(target, "state") == Option.Some("xyz")
+    assert query_param(target, "error").is_none()
+}
+
+test "the authorize URL asks for PKCE and the loopback redirect" {
+    let url = authorize_url(Config { client_id: "abc" }, "s1", "ch")
+    assert url.contains("client_id=abc")
+    assert url.contains("code_challenge_method=S256")
+    assert url.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8888%2Fcallback")
+}
+
+test "endpoint overrides are loopback only" {
+    assert is_loopback_base("http://127.0.0.1:9/v1")
+    assert !is_loopback_base("https://evil.example/v1")
+    assert !is_loopback_base("http://127.0.0.1.evil.example/v1")
+}
+
+test "search requests stay within Spotify's limit of 10" {
+    assert route("search:all:daft punk", 0) == "/search?q=daft%20punk&type=track%2Cartist%2Calbum%2Cplaylist&limit=10&offset=0"
+    assert route("search:track:a&b:c", 10) == "/search?q=a%26b%3Ac&type=track&limit=10&offset=10"
+    assert route("playlist:abc", 50) == "/playlists/abc/items?limit=50&offset=50&additional_types=track%2Cepisode"
+}
+
+test "replies with nulls and missing fields are read" {
+    let v = json(r#"{"items": [null, {"item": {"type": "track", "id": "1", "uri": "u", "name": "One",
+        "artists": [{"name": "A"}, {"name": "B"}], "duration_ms": 5}}, {"track": null}], "next": null}"#)
+    let (items, next) = read_page("playlist:p", 0, v)
+    assert items.len() == 1
+    assert items[0].sub == "A, B"
+    assert next == 0
+}
+
+test "a saved album is read through its wrapper" {
+    let v = json(r#"{"items": [{"added_at": "x", "album": {"type": "album", "id": "9", "uri": "u9",
+        "name": "Nine", "release_date": "2001-02-03"}}], "next": "more"}"#)
+    let (items, next) = read_page("albums", 0, v)
+    assert items[0].kind == .Album
+    assert items[0].info == "2001"
+    assert next == 50
+}
+
+test "typing searches once, after a pause" {
+    let app = App.new()
+    app.now = 1
+    type_text(mut app, "abc")
+    assert app.loads.len() == 0
+    app.now = 1_000_000_000
+    let _ = receive(mut app, .Tick)
+    assert app.loads.len() == 1
+    assert app.loads[0].key == "search:all:abc"
+}
+
+test "late results for an old query do not replace the current list" {
+    let app = App.new()
+    type_text(mut app, "ab")
+    loaded(mut app, "search:all:a", songs(3))
+    assert app.page.items.len() == 0
+    // Deleting back to "a" then shows them at once.
+    let _ = key(mut app, terminal.KEY_BACKSPACE, 0u8)
+    assert app.page.items.len() == 3
+}
+
+test "selection skips headers" {
+    let app = App.new()
+    go_tab(mut app, 6)
+    let rows: Vec<Item> = [Item { kind: .Header, name: "Now playing" }]
+    rows.append_move(songs(1))
+    rows.push(Item { kind: .Header, name: "Up next" })
+    rows.append_move(songs(1))
+    loaded(mut app, "queue", move rows)
+    assert app.page.selected == 1
+    let _ = key(mut app, 'j', 0u8)
+    assert app.page.selected == 3
+    let _ = key(mut app, 'k', 0u8)
+    assert app.page.selected == 1
+}
+
+test "moving after the list shrinks does not crash" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "liked", songs(20))
+    app.page.selected = 19
+    app.page.items = songs(2)
+    let _ = key(mut app, 'k', 0u8)
+    assert app.page.selected == 0
+}
+
+test "enter in a plain list plays from the selected track on" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "liked", songs(4))
+    let _ = key(mut app, 'j', 0u8)
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    let c = app.commands.len()
+    assert c == 1
+    assert app.commands[0] is .PlayUris { uris } && uris.len() == 3
+}
+
+test "opening a playlist and going back" {
+    let app = App.new()
+    go_tab(mut app, 1)
+    loaded(mut app, "playlists", [Item { kind: .Playlist, id: "p1", uri: "spotify:playlist:p1", name: "Mix" }])
+    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
+    assert app.page.key == "playlist:p1"
+    assert app.page.context == "spotify:playlist:p1"
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert app.page.key == "playlists"
+}
+
+test "the filter narrows the list" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "liked", songs(30))
+    let _ = key(mut app, 'f', 0u8)
+    type_text(mut app, "song 29")
+    assert visible(app).len() == 1
+}
+
+test "q types in the search box and quits elsewhere" {
+    let app = App.new()
+    assert key(mut app, 'q', 0u8)
+    assert app.query == "q"
+    let _ = key(mut app, terminal.KEY_ESCAPE, 0u8)
+    assert !key(mut app, 'q', 0u8)
+}
+
+test "non-ASCII input is kept whole" {
+    let s = ""
+    push_scalar(mut s, 'ö')
+    push_scalar(mut s, '♪')
+    assert s == "ö♪"
+}
+
+test "the screen shows results and the player" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "liked", songs(3))
+    let _ = receive(mut app, Msg.Now { playing: Playing { active: true, is_playing: true, track: "Song 1", progress_ms: 5_000, duration_ms: 61_000, device: "Speaker" } })
+    let screen = tui.TestApp.new<Msg>(100u16, 16u16)
+    screen.draw { mut v => draw(mut app, mut v) }
+    assert screen.contains("Liked songs")
+    assert screen.contains("Song 2")
+    assert screen.contains("0:05")
+    assert screen.contains("Speaker")
+}
+
+test "a very small terminal still draws" {
+    let app = App.new()
+    go_tab(mut app, 2)
+    loaded(mut app, "liked", songs(3))
+    let screen = tui.TestApp.new<Msg>(12u16, 3u16)
+    screen.draw { mut v => draw(mut app, mut v) }
+    assert app.height == 1
+}

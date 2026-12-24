@@ -1,0 +1,111 @@
+namespace bloodstream
+
+/// Items fetched per list request. Search and artist albums allow at most 10.
+priv const PAGE: u64 = 50u64;
+priv const SMALL_PAGE: u64 = 10u64;
+
+priv fn enc(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+/// The part of a key after its first `:`.
+pub fn key_arg(key: str) -> str {
+    let .Some(i) = (try key.find(":")).ok() else { return "" }
+    key[i + 1..].clone()
+}
+
+pub fn key_kind(key: str) -> str {
+    let .Some(i) = (try key.find(":")).ok() else { return key.clone() }
+    key[0..i].clone()
+}
+
+/// The request path for a list key at `offset`.
+///
+/// Keys: `search:<filter>:<query>`, `playlists`, `liked`, `albums`, `recent`, `top`,
+/// `queue`, `devices`, `album:<id>`, `playlist:<id>`, `artist:<id>`.
+pub fn route(key: str, offset: u64) -> str {
+    let kind = key_kind(key)
+    let arg = key_arg(key)
+    if kind == "search" {
+        let .Some(i) = (try arg.find(":")).ok() else { return "" }
+        let filter: str = arg[0..i].clone()
+        let query: str = arg[i + 1..].clone()
+        let types = if filter == "all" { "track,artist,album,playlist" } else { filter.clone() }
+        "/search?q=${enc(query)}&type=${enc(types)}&limit=$SMALL_PAGE&offset=$offset"
+    } else if kind == "playlists" {
+        "/me/playlists?limit=$PAGE&offset=$offset"
+    } else if kind == "liked" {
+        "/me/tracks?limit=$PAGE&offset=$offset"
+    } else if kind == "albums" {
+        "/me/albums?limit=$PAGE&offset=$offset"
+    } else if kind == "recent" {
+        "/me/player/recently-played?limit=$PAGE"
+    } else if kind == "top" {
+        "/me/top/tracks?limit=$PAGE&offset=$offset"
+    } else if kind == "queue" {
+        "/me/player/queue"
+    } else if kind == "devices" {
+        "/me/player/devices"
+    } else if kind == "album" {
+        "/albums/${enc(arg)}/tracks?limit=$PAGE&offset=$offset"
+    } else if kind == "playlist" {
+        "/playlists/${enc(arg)}/items?limit=$PAGE&offset=$offset&additional_types=track%2Cepisode"
+    } else if kind == "artist" {
+        "/artists/${enc(arg)}/albums?include_groups=album%2Csingle&limit=$SMALL_PAGE&offset=$offset"
+    } else {
+        ""
+    }
+}
+
+priv fn section(v: std.json.Value, key: str, title: str, mut out: Vec<Item>) {
+    let .Some(s) = v.get_view(key) else { return }
+    let found: Vec<Item> = []
+    parse_list(s, "items", mut found)
+    if found.is_empty() { return }
+    out.push(Item { kind: .Header, name: title.clone() })
+    out.append_move(move found)
+}
+
+/// Turns a reply for `key` into rows and the next offset (0 when complete).
+pub fn read_page(key: str, offset: u64, v: std.json.Value) -> (Vec<Item>, u64) {
+    let kind = key_kind(key)
+    let items: Vec<Item> = []
+    let next: u64 = 0
+    if kind == "search" {
+        let arg = key_arg(key)
+        if arg.starts_with("all:") {
+            section(v, "tracks", "Tracks", mut items)
+            section(v, "artists", "Artists", mut items)
+            section(v, "albums", "Albums", mut items)
+            section(v, "playlists", "Playlists", mut items)
+        } else {
+            let .Some(i) = (try arg.find(":")).ok() else { return (items, next) }
+            let plural = "${arg[0..i]}s"
+            if v.get_view(plural) is .Some(s) {
+                parse_list(s, "items", mut items)
+                // Search offsets stop at 1000.
+                if !jstr(s, "next").is_empty() && offset + SMALL_PAGE <= 1000 { next = offset + SMALL_PAGE }
+            }
+        }
+    } else if kind == "devices" {
+        parse_devices(v, mut items)
+    } else if kind == "queue" {
+        if v.get_view("currently_playing") is .Some(c) {
+            if parse_item(c) is .Some(item) {
+                items.push(Item { kind: .Header, name: "Now playing" })
+                items.push(move item)
+                items.push(Item { kind: .Header, name: "Up next" })
+            }
+        }
+        parse_list(v, "queue", mut items)
+    } else {
+        parse_list(v, "items", mut items)
+        if kind != "recent" && !jstr(v, "next").is_empty() {
+            let step = if kind == "artist" { SMALL_PAGE } else { PAGE }
+            next = offset + step
+        }
+    }
+    (items, next)
+}

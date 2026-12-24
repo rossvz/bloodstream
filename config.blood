@@ -1,0 +1,110 @@
+namespace bloodstream
+
+/// App credentials and endpoints, from the config file and environment.
+pub struct Config {
+    client_id: str = "",
+    client_secret: str = "",
+    port: u64 = 8888,
+    /// Where the config and login are kept, resolved once at startup.
+    dir: str = "",
+    api_base: str = "https://api.spotify.com/v1",
+    accounts_base: str = "https://accounts.spotify.com",
+}
+
+/// The saved login.
+pub struct Tokens {
+    access_token: str = "",
+    refresh_token: str = "",
+    /// Unix seconds.
+    expires_at: u64 = 0,
+}
+
+pub struct AppError { message: str }
+
+pub fn app_error(message: str) -> AppError { AppError { message: message.clone() } }
+
+pub fn config_dir() -> str needs { std.sys.Env } fails { AppError } {
+    if std.sys.Env.var_non_empty("XDG_CONFIG_HOME") is .Some(x) { return "$x/bloodstream" }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail app_error("HOME is not set") }
+    "$home/.config/bloodstream"
+}
+
+/// Endpoint overrides exist for testing and are honoured only for loopback addresses, so an
+/// environment variable can never send tokens to another host.
+pub fn is_loopback_base(url: str) -> bool { url.starts_with("http://127.0.0.1:") }
+
+priv fn read_json(path: str) -> Option<std.json.Value> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(path) ?? ""
+    if text.is_empty() { return .None }
+    (try std.json.Value.parse(text)).ok()
+}
+
+pub fn load_config() -> Config needs { std.sys.Env, std.sys.Fs } fails { AppError } {
+    let dir = config_dir()?
+    let cfg = Config { dir: dir.clone() }
+    if read_json("$dir/config.json") is .Some(v) {
+        cfg.client_id = jstr(v, "client_id")
+        cfg.client_secret = jstr(v, "client_secret")
+        let port = jnum(v, "port")
+        if port > 0 && port < 65536 { cfg.port = port }
+    }
+    if std.sys.Env.var_non_empty("BLOODSTREAM_CLIENT_ID") is .Some(x) { cfg.client_id = x }
+    if std.sys.Env.var_non_empty("BLOODSTREAM_CLIENT_SECRET") is .Some(x) { cfg.client_secret = x }
+    if std.sys.Env.var_non_empty("BLOODSTREAM_API_BASE") is .Some(x) {
+        if is_loopback_base(x) { cfg.api_base = x }
+    }
+    if std.sys.Env.var_non_empty("BLOODSTREAM_ACCOUNTS_BASE") is .Some(x) {
+        if is_loopback_base(x) { cfg.accounts_base = x }
+    }
+    cfg
+}
+
+/// Writes a file only its owner can read.
+priv fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = "$path.tmp"
+    if std.sys.Fs.exists(tmp)? { std.sys.Fs.remove(tmp)? }
+    // 384 is 0600.
+    let fd: std.os.Fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(tmp), std.sys.OpenHow.Truncate, 384u32)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+priv fn json_field(mut out: str, key: str, value: str) {
+    out.push("\"")
+    out.push(key)
+    out.push("\": ")
+    out.push(std.json.Value.Str(value.clone()).encode())
+}
+
+pub fn save_config(cfg: Config) needs { std.sys.Env, std.sys.Fs } fails { AppError, std.sys.IoError } {
+    let dir = config_dir()?
+    std.sys.Fs.make_dir_all(dir)?
+    let out = "{"
+    json_field(mut out, "client_id", cfg.client_id)
+    out.push(", ")
+    json_field(mut out, "client_secret", cfg.client_secret)
+    out.push(", \"port\": ${cfg.port}}\n")
+    write_private("$dir/config.json", out)?
+}
+
+pub fn load_tokens() -> Tokens needs { std.sys.Env, std.sys.Fs } fails { AppError } {
+    let dir = config_dir()?
+    let t = Tokens {}
+    if read_json("$dir/tokens.json") is .Some(v) {
+        t.access_token = jstr(v, "access_token")
+        t.refresh_token = jstr(v, "refresh_token")
+        t.expires_at = jnum(v, "expires_at")
+    }
+    t
+}
+
+pub fn save_tokens(dir: str, t: Tokens) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(dir)?
+    let out = "{"
+    json_field(mut out, "access_token", t.access_token)
+    out.push(", ")
+    json_field(mut out, "refresh_token", t.refresh_token)
+    out.push(", \"expires_at\": ${t.expires_at}}\n")
+    write_private("$dir/tokens.json", out)?
+}

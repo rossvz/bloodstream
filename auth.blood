@@ -1,0 +1,210 @@
+namespace bloodstream
+
+/// Permissions requested at login.
+pub const SCOPES: str = "user-read-playback-state user-modify-playback-state user-read-recently-played user-top-read user-library-read user-library-modify user-follow-read playlist-read-private playlist-read-collaborative";
+
+pub fn redirect_uri(cfg: Config) -> str { "http://127.0.0.1:${cfg.port}/callback" }
+
+pub fn form_encode(mut out: str, key: str, value: str) {
+    if !out.is_empty() { out.push("&") }
+    out.push(key)
+    out.push("=")
+    std.enc.push_percent(mut out, value, .Component)
+}
+
+priv fn random_token(n: u64) -> str needs { std.sys.Random } fails { AppError } {
+    let bytes = (try std.sys.Random.bytes(n)).ok() ?? fail app_error("the system could not supply random bytes")
+    std.enc.base64_str(bytes.view_of(), .UrlNoPad)
+}
+
+/// PKCE S256 challenge for `verifier` (RFC 7636).
+pub fn pkce_challenge(verifier: str) -> str {
+    let digest = std.crypto.sha256(std.bytes.of_str(verifier).view_of())
+    std.enc.base64_str(digest, .UrlNoPad)
+}
+
+pub fn authorize_url(cfg: Config, state: str, challenge: str) -> str {
+    let q = ""
+    form_encode(mut q, "response_type", "code")
+    form_encode(mut q, "client_id", cfg.client_id)
+    form_encode(mut q, "redirect_uri", redirect_uri(cfg))
+    form_encode(mut q, "scope", SCOPES)
+    form_encode(mut q, "state", state)
+    form_encode(mut q, "code_challenge_method", "S256")
+    form_encode(mut q, "code_challenge", challenge)
+    "${cfg.accounts_base}/authorize?$q"
+}
+
+/// The value of `name` in a redirect URL or request line.
+pub fn query_param(target: str, name: str) -> Option<str> {
+    let .Some(q) = (try target.find("?")).ok() else { return .None }
+    let rest: str = target[q + 1..].clone()
+    for pair in rest.split("&") {
+        let .Some(eq) = (try pair.find("=")).ok() else { continue }
+        if pair[0..eq] != name { continue }
+        let raw: str = pair[eq + 1..].clone()
+        let out = ""
+        std.enc.push_percent_decode_lossy(mut out, raw)
+        return .Some(out)
+    }
+    .None
+}
+
+/// Posts to the token endpoint. A client secret, when configured, is sent as Basic auth;
+/// without one the request relies on PKCE alone.
+priv fn token_request(cfg: Config, move form: str, old_refresh: str) -> Tokens needs { http.Client, std.sys.Clock } fails { AppError } {
+    if cfg.client_secret.is_empty() { form_encode(mut form, "client_id", cfg.client_id) }
+    let reply = try {
+        let req = http.ClientRequest.post("${cfg.accounts_base}/api/token")
+            .with_header("Content-Type", "application/x-www-form-urlencoded")?
+            .with_text_body(form.clone())
+        let req2 = if cfg.client_secret.is_empty() {
+            move req
+        } else {
+            let pair = "${cfg.client_id}:${cfg.client_secret}"
+            let basic = std.enc.base64_str(std.bytes.of_str(pair).view_of(), .Standard)
+            req.with_header("Authorization", "Basic $basic")?
+        }
+        let resp = http.Client.execute(req2)?
+        (resp.status, resp.text()?)
+    } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail app_error("invalid character in the client id or secret")
+        e => fail app_error(e.describe())
+    }
+    let (status, text) = move reply
+    let .Some(v) = (try std.json.Value.parse(text)).ok() else { fail app_error("Spotify login: HTTP $status") }
+    if status != 200 {
+        let why = jstr(v, "error_description")
+        let code = jstr(v, "error")
+        fail app_error("Spotify login failed: $code $why. Run `bloodstream login` again.")
+    }
+    let refresh = jstr(v, "refresh_token")
+    Tokens {
+        access_token: jstr(v, "access_token"),
+        // Spotify may or may not rotate the refresh token.
+        refresh_token: if refresh.is_empty() { old_refresh.clone() } else { move refresh },
+        expires_at: unix_now() + jnum(v, "expires_in"),
+    }
+}
+
+pub fn unix_now() -> u64 needs { std.sys.Clock } {
+    let t = std.sys.Clock.wall()
+    (t.ns / 1_000_000_000i64).to_u64()
+}
+
+pub fn exchange_code(cfg: Config, code: str, verifier: str) -> Tokens needs { http.Client, std.sys.Clock } fails { AppError } {
+    let form = ""
+    form_encode(mut form, "grant_type", "authorization_code")
+    form_encode(mut form, "code", code)
+    form_encode(mut form, "redirect_uri", redirect_uri(cfg))
+    form_encode(mut form, "code_verifier", verifier)
+    token_request(cfg, move form, "")?
+}
+
+pub fn refresh_tokens(cfg: Config, old: Tokens) -> Tokens needs { http.Client, std.sys.Clock } fails { AppError } {
+    if old.refresh_token.is_empty() { fail app_error("Not logged in. Run `bloodstream login`.") }
+    let form = ""
+    form_encode(mut form, "grant_type", "refresh_token")
+    form_encode(mut form, "refresh_token", old.refresh_token)
+    token_request(cfg, move form, old.refresh_token)?
+}
+
+priv fn reply(conn: std.os.Fd, text: str) needs { std.sys.Net } {
+    let bytes = std.bytes.of_str(text)
+    std.sys.Net.send(conn, bytes.view_of()) ?? ()
+}
+
+priv fn page(body: str) -> str {
+    "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nConnection: close\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+/// Waits for the browser to come back to the loopback redirect and returns the code.
+priv fn wait_for_code(listener: std.os.Fd, state: str) -> str needs { std.sys.Net } fails { AppError, std.sys.IoError } {
+    while true {
+        let conn: std.os.Fd = std.sys.Net.accept(listener)?
+        defer std.sys.Net.close_quiet(move conn)
+        let buf = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv(conn, mut buf) ?? 0
+        let head = buf.to_str() ?? ""
+        let first: str = if (try head.find("\r\n")).ok() is .Some(n) { head[0..n].clone() } else { head.clone() }
+        let parts = first.split(" ")
+        let target: str = if parts.len() > 1 { parts[1].clone() } else { "" }
+        if !target.starts_with("/callback?") {
+            reply(conn, "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+            continue
+        }
+        // A callback with the wrong state is not ours: ignore it and keep waiting.
+        if (query_param(target, "state") ?? "") != state {
+            reply(conn, page("<h3>bloodstream: stale login link. Use the newest one.</h3>"))
+            continue
+        }
+        if query_param(target, "code") is .Some(code) {
+            reply(conn, page("<h3>bloodstream is logged in. You can close this tab.</h3>"))
+            return code
+        }
+        reply(conn, page("<h3>bloodstream: login was refused.</h3>"))
+        fail app_error("Spotify refused the login: ${query_param(target, "error") ?? "unknown"}")
+    }
+    fail app_error("login interrupted")
+}
+
+priv fn open_browser(url: str) needs { std.sys.Process } {
+    // Detached, so a browser that stays in the foreground does not block the login.
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push("if command -v xdg-open >/dev/null 2>&1; then xdg-open \"$$1\"; else open \"$$1\"; fi >/dev/null 2>&1 &")
+    cmd.args.push("sh")
+    cmd.args.push(url.clone())
+    try { let _ = std.sys.Process.run(cmd)? } catch { _ => () }
+}
+
+priv fn read_line() -> str needs { std.sys.Stdio } fails { AppError } {
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in(mut buf) ?? 0
+        if n == 0 { break }
+        let text = buf.to_str() ?? ""
+        if text.contains("\n") { break }
+    }
+    let text = buf.to_str() ?? ""
+    if text.is_empty() { fail app_error("no input") }
+    text.trim().clone()
+}
+
+priv fn prompt(label: str) -> str needs { std.sys.Stdio } fails { AppError } {
+    std.sys.Stdio.write_out(label) ?? ()
+    read_line()?
+}
+
+/// Interactive login. With `manual`, the redirected URL is pasted instead of received,
+/// which works over SSH.
+pub fn login(manual: bool) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { AppError, std.sys.IoError } {
+    let cfg = load_config()?
+    if cfg.client_id.is_empty() {
+        std.sys.Stdio.write_out("Spotify needs every app to have its own client ID, and requires Premium on the account that owns it.\nCreate one (about 2 minutes):\n\n  1. Open https://developer.spotify.com/dashboard and choose Create app\n  2. Redirect URI: ${redirect_uri(cfg)}\n  3. Select Web API, save, and copy the Client ID\n\n")?
+        cfg.client_id = prompt("Client ID: ")?
+        cfg.client_secret = prompt("Client secret (press Enter to use PKCE, recommended): ")?
+        if cfg.client_id.is_empty() { fail app_error("a client ID is required") }
+        save_config(cfg)?
+    }
+    let verifier = random_token(64)?
+    let state = random_token(16)?
+    let url = authorize_url(cfg, state, pkce_challenge(verifier))
+    let code = if manual {
+        std.sys.Stdio.write_out("Open this URL in any browser:\n\n$url\n\nAfter approving, the browser lands on a page that may not load. Copy its full address.\n")?
+        let pasted = prompt("Paste it here: ")?
+        if (query_param(pasted, "state") ?? "") != state { fail app_error("that address is not from this login attempt") }
+        let .Some(c) = query_param(pasted, "code") else { fail app_error("no code in that address") }
+        c
+    } else {
+        let addr = std.sys.SocketAddr.localhost(cfg.port.to_u16())
+        let listener: std.os.Fd = std.sys.Net.listen(addr, std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Stdio.write_out("Opening your browser. If nothing happens, visit:\n\n$url\n\nWaiting for Spotify... (Ctrl-C to cancel)\n")?
+        open_browser(url)
+        wait_for_code(listener, state)?
+    }
+    let tokens = exchange_code(cfg, code, verifier)?
+    save_tokens(cfg.dir, tokens)?
+    std.sys.Stdio.write_out("Logged in. Run `bloodstream` to start.\n")?
+}

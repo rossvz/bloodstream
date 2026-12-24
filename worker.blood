@@ -1,0 +1,159 @@
+namespace bloodstream
+
+pub fn fetch(session: std.sync.Mutex<Session>, job: Load) -> Msg needs { http.Client, std.sys.Clock, std.sys.Fs } {
+    let path = route(job.key, job.offset)
+    try {
+        let v = get_json(session, path)?
+        let (items, next) = read_page(job.key, job.offset, v)
+        Msg.Loaded { key: job.key.clone(), offset: job.offset, next, items: move items }
+    } catch {
+        ApiError { status, message } => {
+            let text = if status == 403 && job.key.starts_with("playlist:") {
+                "Spotify only lists tracks of playlists you own or collaborate on. Press P to play it."
+            } else {
+                message.clone()
+            }
+            Msg.Failed { key: job.key.clone(), message: text }
+        }
+    }
+}
+
+priv fn json_str(s: str) -> str { std.json.Value.Str(s.clone()).encode() }
+
+priv fn play_body(command: Command) -> str {
+    match command {
+        .PlayContext { context, offset_uri } => {
+            let out = "{\"context_uri\": ${json_str(context)}"
+            if !offset_uri.is_empty() { out.push(", \"offset\": {\"uri\": ${json_str(offset_uri)}}") }
+            out.push("}")
+            out
+        }
+        .PlayUris { uris } => {
+            let out = "{\"uris\": ["
+            for i in 0..uris.len() {
+                if i > 0 { out.push(", ") }
+                out.push(json_str(uris[i]))
+            }
+            out.push("]}")
+            out
+        }
+        _ => "",
+    }
+}
+
+priv fn enc_value(s: str) -> str {
+    let out = ""
+    std.enc.push_percent(mut out, s, .Component)
+    out
+}
+
+/// The first device that can be controlled.
+priv fn any_device(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let v = get_json(session, "/me/player/devices")?
+    let found: Vec<Item> = []
+    parse_devices(v, mut found)
+    for d in found {
+        if !d.id.is_empty() { return .Some(d.clone()) }
+    }
+    .None
+}
+
+/// Starts playback; with no active device, wakes the first available one.
+priv fn play(session: std.sync.Mutex<Session>, body: str) needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    try {
+        let _ = call(session, .Put, "/me/player/play", body)?
+    } catch {
+        ApiError { status, message } => {
+            if status != 404 { fail ApiError { status, message: message.clone() } }
+            let .Some(d) = any_device(session)? else {
+                fail ApiError { status: 404, message: "No Spotify device found. Open Spotify on a phone or computer." }
+            }
+            let _ = call(session, .Put, "/me/player/play?device_id=${enc_value(d.id)}", body)?
+        }
+    }
+}
+
+pub fn send_command(session: std.sync.Mutex<Session>, command: Command) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let note = ""
+    match command {
+        .Refresh => (),
+        .PlayContext { .. } | .PlayUris { .. } => play(session, play_body(command))?,
+        .Resume => play(session, "")?,
+        .Pause => { let _ = call(session, .Put, "/me/player/pause", "")? }
+        .Next => { let _ = call(session, .Post, "/me/player/next", "")? }
+        .Previous => { let _ = call(session, .Post, "/me/player/previous", "")? }
+        .Seek { ms } => { let _ = call(session, .Put, "/me/player/seek?position_ms=$ms", "")? }
+        .Volume { percent } => { let _ = call(session, .Put, "/me/player/volume?volume_percent=$percent", "")? }
+        .Shuffle { on } => { let _ = call(session, .Put, "/me/player/shuffle?state=$on", "")? }
+        .Repeat { mode } => { let _ = call(session, .Put, "/me/player/repeat?state=$mode", "")? }
+        .Queue { uri, name } => {
+            let _ = call(session, .Post, "/me/player/queue?uri=${enc_value(uri)}", "")?
+            note = "Queued $name"
+        }
+        .Save { uri, name } => {
+            let _ = call(session, .Put, "/me/library?uris=${enc_value(uri)}", "")?
+            note = "Saved $name"
+        }
+        .Unsave { uri, name } => {
+            let _ = call(session, .Delete, "/me/library?uris=${enc_value(uri)}", "")?
+            note = "Removed $name"
+        }
+        .Transfer { device_id, name } => {
+            let _ = call(session, .Put, "/me/player", "{\"device_ids\": [${json_str(device_id)}]}")?
+            note = "Playing on $name"
+        }
+    }
+    note
+}
+
+pub fn now_playing(session: std.sync.Mutex<Session>) -> Playing needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let v = get_json(session, "/me/player?additional_types=track%2Cepisode")?
+    if v.is_null() { Playing {} } else { parse_playing(v) }
+}
+
+priv fn deliver(out: std.sync.Channel<Msg>, waker: terminal.Waker, move msg: Msg) needs { terminal.TermWakeSys } {
+    let _ = out.send(move msg)
+    let _ = waker.wake()
+}
+
+/// Fetches lists until the channel closes.
+pub fn load_worker(jobs: std.sync.Channel<Load>, out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, terminal.TermWakeSys } {
+    while true {
+        let .Some(job) = (try jobs.recv()).ok() else { break }
+        let msg = fetch(session, job)
+        deliver(out, waker, move msg)
+    }
+}
+
+/// Runs player commands one at a time, so they reach Spotify in order.
+pub fn control_worker(jobs: std.sync.Channel<Command>, out: std.sync.Channel<Msg>, waker: terminal.Waker, session: std.sync.Mutex<Session>) needs { http.Client, std.sys.Clock, std.sys.Fs, terminal.TermWakeSys } {
+    while true {
+        let .Some(command) = (try jobs.recv()).ok() else { break }
+        let refresh_only = command is .Refresh
+        try {
+            let note = send_command(session, command)?
+            if !note.is_empty() { deliver(out, waker, Msg.Toast { text: move note }) }
+            // Give Spotify a moment to apply a change before reading the state back.
+            if !refresh_only { std.sys.Clock.sleep(std.time.millis(350)) }
+            // With more commands waiting, a read now would be stale.
+            if jobs.len() == 0 {
+                let playing = now_playing(session)?
+                deliver(out, waker, Msg.Now { playing: move playing })
+            }
+        } catch {
+            ApiError { message, .. } => deliver(out, waker, Msg.Toast { text: message.clone() })
+        }
+    }
+}
+
+/// Drives debouncing, the progress bar and polling.
+pub fn ticker(out: std.sync.Channel<Msg>, waker: terminal.Waker) needs { std.sys.Clock, terminal.TermWakeSys } {
+    while !out.is_closed() {
+        std.sys.Clock.sleep(std.time.millis(60))
+        // Skip the tick when the interface is behind.
+        if out.len() == 0 {
+            let _ = out.try_send(Msg.Tick)
+            let _ = waker.wake()
+        }
+    }
+}

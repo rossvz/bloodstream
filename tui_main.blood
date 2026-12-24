@@ -1,0 +1,89 @@
+namespace bloodstream
+
+priv fn flush_jobs(mut app: App, loads: std.sync.Channel<Load>, commands: std.sync.Channel<Command>) {
+    let l = std.mem.take(mut app.loads)
+    for job in move l { let _ = loads.try_send(move job) }
+    let c = std.mem.take(mut app.commands)
+    for command in move c { let _ = commands.try_send(move command) }
+}
+
+priv fn handle_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action {
+    match ev {
+        terminal.Event.Key { code, mods, kind, .. } => {
+            if kind == terminal.KEY_RELEASE { return .None }
+            if key(mut app, code, mods) { .Redraw } else { .Quit }
+        }
+        terminal.Event.Mouse { kind, button, col, row, .. } => {
+            mouse(mut app, kind, button, col.to_u64(), row.to_u64())
+            .Redraw
+        }
+        terminal.Event.Paste { span } => {
+            let start: u64 = span.off.to_u64()
+            let end: u64 = start + span.len.to_u64()
+            if end <= rx.len {
+                let text = std.bytes.to_str(rx[start..end]) ?? ""
+                paste(mut app, text)
+            }
+            .Redraw
+        }
+        terminal.Event.Resize { .. } => .Redraw,
+        _ => .None,
+    }
+}
+
+/// Runs the interface until the user quits.
+pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+    let config = tui.RunConfig { title: "bloodstream" }
+    let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
+    let wake = terminal.WakeChannel.open()
+    defer terminal.WakeChannel.close(move wake)
+    let inbox = std.sync.Channel.new<Msg>(256)
+    defer std.sync.Channel.release(inbox)
+    let loads = std.sync.Channel.new<Load>(64)
+    defer std.sync.Channel.release(loads)
+    let commands = std.sync.Channel.new<Command>(64)
+    defer std.sync.Channel.release(commands)
+
+    let waker = wake.waker()
+    let app = App.new()
+    app.now = std.sys.Clock.now()
+    // Load the player state and playlists up front, so they are ready when asked for.
+    app.commands.push(.Refresh)
+    app.loads.push(Load { key: "playlists" })
+    flush_jobs(mut app, loads, commands)
+
+    let status: i32 = 0
+    scope {
+        let w1 = fork { load_worker(loads, inbox, waker, session) }
+        let w2 = fork { load_worker(loads, inbox, waker, session) }
+        let w3 = fork { load_worker(loads, inbox, waker, session) }
+        let w4 = fork { control_worker(commands, inbox, waker, session) }
+        let w5 = fork { ticker(inbox, waker) }
+        status = tui.run(
+            mut rt, mut app, config, wake, inbox,
+            { mut s, mut v => draw(mut s, mut v) },
+            { mut s, move msg =>
+                s.now = std.sys.Clock.now()
+                let changed = receive(mut s, move msg)
+                flush_jobs(mut s, loads, commands)
+                if changed { tui.Action.Redraw } else { tui.Action.None }
+            },
+            { mut s, ev, rx =>
+                s.now = std.sys.Clock.now()
+                let action = handle_event(mut s, ev, rx)
+                flush_jobs(mut s, loads, commands)
+                action
+            },
+        )
+        std.sync.Channel.close(loads)
+        std.sync.Channel.close(commands)
+        std.sync.Channel.close(inbox)
+        // Cancelling drops requests still in flight, so quitting is immediate.
+        std.tasks.Task.cancel(move w1)
+        std.tasks.Task.cancel(move w2)
+        std.tasks.Task.cancel(move w3)
+        std.tasks.Task.cancel(move w4)
+        std.tasks.Task.cancel(move w5)
+    }
+    if status == 0 { 0u8 } else { 1u8 }
+}

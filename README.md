@@ -1,1 +1,122 @@
-# bloodstream
+# bloodstream 🩸
+
+Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood).
+
+Search as you type, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
+
+bloodstream is a remote control: the sound comes from a Spotify app (desktop, phone, speaker) or a daemon such as `spotifyd`.
+
+## Requirements
+
+- Spotify **Premium**
+- Arch Linux (or any Linux with glibc 2.27+, x86-64 with AVX2 or arm64), or macOS 15+ on **Apple Silicon**. Blood has no Intel Mac compiler.
+- To build from source: `sudo pacman -S --needed clang curl git` on Arch, `xcode-select --install` on macOS.
+
+## Install
+
+### From a release
+
+Every merge to `main` publishes a release. On an Apple Silicon Mac:
+
+```sh
+curl -fsSLO https://github.com/rossvz/bloodstream/releases/latest/download/bloodstream-macos-arm64.tar.gz
+tar -xzf bloodstream-macos-arm64.tar.gz
+./bloodstream login
+```
+
+On Linux use `bloodstream-linux-x86_64.tar.gz` or `bloodstream-linux-arm64.tar.gz`. Release binaries need no compiler.
+
+The macOS binary is not notarised. If you download it with a browser, macOS blocks it until you run `xattr -d com.apple.quarantine bloodstream`.
+
+### From source
+
+```sh
+./install.sh
+```
+
+This installs the Blood 0.0.22 compiler into `~/.blood` if you don't have it, builds bloodstream and copies it to `~/.local/bin`.
+
+## Log in
+
+```sh
+bloodstream login
+```
+
+Spotify requires each app to have its own client ID, so the first login walks you through creating one:
+
+1. Open <https://developer.spotify.com/dashboard> and choose **Create app**.
+2. Set the redirect URI to exactly `http://127.0.0.1:8888/callback`.
+3. Select **Web API**, save, and copy the **Client ID**.
+
+Your browser then opens to approve access. A client secret is optional: leave it blank and the login uses PKCE, which needs none.
+
+Over SSH, use `bloodstream login --manual` and paste the redirected address back.
+
+## Use
+
+```sh
+bloodstream                 # the interface
+bloodstream search boards of canada
+bloodstream status
+bloodstream play            # pause, next, prev, devices, logout
+```
+
+The interface opens in the search box. Press `Esc` to leave it, then:
+
+| Key | Action |
+|---|---|
+| `1`–`8`, `Tab` | Search, Playlists, Liked, Albums, Recent, Top, Queue, Devices |
+| `/` | search (`Tab` cycles all / track / artist / album / playlist) |
+| `j` `k` `↑` `↓`, `g` `G`, `PgUp` `PgDn` | move |
+| `Enter` / `Esc`, `h` | play or open / back |
+| `P` | play the whole album, playlist or artist |
+| `f` / `R` | filter the list / reload |
+| `Space`, `n`, `p` | play or pause, next, previous |
+| `←` `→`, `+` `-` | seek 10 s, volume |
+| `s`, `r` | shuffle, repeat |
+| `a`, `l`, `L` | queue, save to library, remove from library |
+| `?`, `q` | help, quit |
+
+The mouse works too: scroll, click to select, click again to open, click a tab.
+
+## Files
+
+In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by you:
+
+- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match)
+- `tokens.json`: your login
+
+`BLOODSTREAM_CLIENT_ID` and `BLOODSTREAM_CLIENT_SECRET` override the file.
+
+## Limits
+
+- **Blood is early pre-alpha and its TLS library is unaudited.** Your Spotify tokens travel over it. The Blood authors say not to use it in production.
+- Spotify's rules for personal (development mode) apps:
+  - Search returns 10 results per type at a time; more load as you scroll.
+  - Track lists are only available for playlists you own or collaborate on. Others still play with `P`.
+  - Artist top tracks and browse/new releases are not available.
+- HTTP proxies are not supported.
+
+## Develop
+
+```sh
+blood test
+blood check && blood lint
+```
+
+End to end without a Spotify account, against the fake server:
+
+```sh
+python3 tests/fake_spotify.py 9911
+```
+
+Then, in another terminal:
+
+```sh
+export BLOODSTREAM_API_BASE=http://127.0.0.1:9911/v1 BLOODSTREAM_ACCOUNTS_BASE=http://127.0.0.1:9911
+export XDG_CONFIG_HOME=/tmp/bloodstream-test BLOODSTREAM_CLIENT_ID=test
+bloodstream login
+bloodstream
+```
+
+The address overrides are honoured only for `127.0.0.1`.

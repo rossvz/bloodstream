@@ -1,0 +1,130 @@
+namespace bloodstream
+
+priv const USAGE: str = "bloodstream - Spotify in your terminal
+
+Usage:
+  bloodstream                   open the interface
+  bloodstream login [--manual]  log in with Spotify (--manual works over SSH)
+  bloodstream logout            forget the saved login
+  bloodstream search QUERY      search and print results
+  bloodstream status            show what is playing
+  bloodstream play | pause      resume or pause
+  bloodstream next | prev       skip tracks
+  bloodstream devices           list playback devices
+  bloodstream version
+
+Config: ~/.config/bloodstream (or $$XDG_CONFIG_HOME/bloodstream)
+";
+
+priv fn say(text: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$text\n") ?? ()
+}
+
+/// Removes control characters, so names from Spotify cannot drive the terminal.
+priv fn clean(s: str) -> str { terminal.sanitize(s) }
+
+priv fn print_items(items: Vec<Item>) needs { std.sys.Stdio } {
+    for it in items {
+        if it.kind == .Header {
+            say("\n${clean(it.name)}")
+        } else {
+            let time = if it.duration_ms > 0 { "  ${clock_text(it.duration_ms)}" } else { "" }
+            let by = if it.sub.is_empty() { "" } else { "  -  ${clean(it.sub)}" }
+            say("  ${clean(it.name)}$by$time  ${it.uri}")
+        }
+    }
+}
+
+priv fn list(session: std.sync.Mutex<Session>, key: str) needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { ApiError } {
+    let v = get_json(session, route(key, 0))?
+    let (items, _) = read_page(key, 0, v)
+    if items.is_empty() { say("Nothing found.") }
+    print_items(items)
+}
+
+priv fn one_shot(session: std.sync.Mutex<Session>, verb: str, rest: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { ApiError } {
+    if verb == "search" {
+        list(session, "search:all:$rest")?
+    } else if verb == "devices" {
+        list(session, "devices")?
+    } else if verb == "status" {
+        let p = now_playing(session)?
+        if !p.active {
+            say("Nothing playing.")
+        } else {
+            let state = if p.is_playing { "playing" } else { "paused" }
+            say("$state: ${clean(p.track)} - ${clean(p.artists)} [${clock_text(p.progress_ms)}/${clock_text(p.duration_ms)}] on ${clean(p.device)}")
+        }
+    } else {
+        let command: Command = if verb == "play" { .Resume }
+            else if verb == "pause" { .Pause }
+            else if verb == "next" { .Next }
+            else { .Previous }
+        let _ = send_command(session, command)?
+    }
+}
+
+priv fn close_session(move session: std.sync.Mutex<Session>) {
+    let _ = std.sync.Mutex.into_inner(move session)
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Stdio, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } fails { AppError, std.sys.IoError } {
+    let verb = if args.len() > 0 { args[0].clone() } else { "" }
+    if verb == "help" || verb == "--help" || verb == "-h" { say(USAGE); return 0 }
+    if verb == "version" || verb == "--version" { say("bloodstream 0.1.0"); return 0 }
+    if verb == "login" {
+        login(args.len() > 1 && args[1] == "--manual")?
+        return 0
+    }
+    if verb == "logout" {
+        let dir = config_dir()?
+        if std.sys.Fs.exists("$dir/tokens.json")? { std.sys.Fs.remove("$dir/tokens.json")? }
+        say("Logged out.")
+        return 0
+    }
+    let known = verb.is_empty() || verb == "search" || verb == "devices" || verb == "status" || verb == "play" || verb == "pause" || verb == "next" || verb == "prev"
+    if !known { std.sys.Stdio.eprintln(USAGE); return 2 }
+
+    let cfg = load_config()?
+    let tokens = load_tokens()?
+    if cfg.client_id.is_empty() || tokens.refresh_token.is_empty() {
+        std.sys.Stdio.eprintln("Not logged in. Run `bloodstream login` first.")
+        return 1
+    }
+    let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(Session { cfg: move cfg, tokens: move tokens })
+    defer close_session(move session)
+    if verb.is_empty() {
+        return run_tui(session)
+    }
+    let rest = ""
+    for i in 1..args.len() {
+        if i > 1 { rest.push(" ") }
+        rest.push(args[i])
+    }
+    if verb == "search" && rest.is_empty() { std.sys.Stdio.eprintln("usage: bloodstream search QUERY"); return 2 }
+    try {
+        one_shot(session, verb, rest)?
+        0
+    } catch {
+        ApiError { message, .. } => { std.sys.Stdio.eprintln("bloodstream: $message"); 1 }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.tasks.PoolTasks, http.DnsLookup } {
+        let cfg = try { load_config()? } catch { AppError { .. } => Config {} }
+        // Plain HTTP and local addresses are allowed only when testing against a loopback server.
+        let testing = is_loopback_base(cfg.api_base)
+        let transport = http.ClientReactorConfig.default()
+            .with_allow_http(testing)
+            .with_allow_private_ips(testing)
+        provide { http.Client.Reactor(transport) } {
+            try {
+                run(std.os.args())?
+            } catch {
+                AppError { message } => { std.sys.Stdio.eprintln("bloodstream: $message"); 1 }
+                std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("bloodstream: $path: $kind"); 1 }
+            }
+        }
+    }
+}

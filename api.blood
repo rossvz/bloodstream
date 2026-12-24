@@ -1,0 +1,93 @@
+namespace bloodstream
+
+/// Credentials shared by the worker tasks.
+pub struct Session {
+    cfg: Config,
+    tokens: Tokens,
+}
+
+pub struct ApiError { status: u16, message: str }
+
+pub struct ApiReply { status: u16, body: str, retry_after: u64 }
+
+/// A usable access token, refreshed when it is about to expire (or `force`d after a 401).
+priv fn access_token(session: std.sync.Mutex<Session>, stale: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let now = unix_now()
+    // The lock is held across the refresh so the workers refresh only once.
+    let got: (str, str) = session.with({ mut s =>
+        let expired = s.tokens.access_token.is_empty() || s.tokens.expires_at <= now + 30
+        let rejected = !stale.is_empty() && s.tokens.access_token == stale
+        if !expired && !rejected {
+            (s.tokens.access_token.clone(), "")
+        } else {
+            try {
+                s.tokens = refresh_tokens(s.cfg, s.tokens)?
+                try { save_tokens(s.cfg.dir, s.tokens)? } catch { _ => () }
+                (s.tokens.access_token.clone(), "")
+            } catch { AppError { message } => ("", message.clone()) }
+        }
+    })
+    let (token, problem) = move got
+    if token.is_empty() { fail ApiError { status: 401, message: problem.clone() } }
+    token
+}
+
+priv fn send(method: http.Method, url: str, token: str, body: str) -> ApiReply needs { http.Client } fails { ApiError } {
+    try {
+        let req = http.ClientRequest.new(method, url)
+            .with_header("Authorization", "Bearer $token")?
+            .with_timeout(http.ClientTimeout { connect_ms: 5_000, headers_ms: 10_000, total_ms: 20_000, idle_ms: 10_000 })
+        let req2 = if !body.is_empty() {
+            req.with_json_body(body.clone())
+        } else {
+            move req
+        }
+        let resp = http.Client.execute(req2)?
+        let retry = resp.retry_after_secs() ?? 0
+        ApiReply { status: resp.status, body: resp.text() ?? "", retry_after: retry }
+    } catch {
+        http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyBearerToken => fail ApiError { status: 0, message: "invalid request header" }
+        e => fail ApiError { status: 0, message: e.describe() }
+    }
+}
+
+priv fn error_text(status: u16, body: str) -> str {
+    let detail = ""
+    if (try std.json.Value.parse(body)).ok() is .Some(v) {
+        if v.get_view("error") is .Some(e) {
+            detail = jstr(e, "message")
+            let reason = jstr(e, "reason")
+            if !reason.is_empty() { detail = "$detail ($reason)" }
+        }
+    }
+    if detail.is_empty() { "Spotify returned HTTP $status" } else { "Spotify $status: $detail" }
+}
+
+/// Calls the Web API. Returns the body of a successful reply (`""` for 204).
+pub fn call(session: std.sync.Mutex<Session>, method: http.Method, path: str, body: str) -> str needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let base: str = session.with({ mut s => s.cfg.api_base.clone() })
+    let url = "$base$path"
+    let token = access_token(session, "")?
+    let reply = send(method, url, token, body)?
+    if reply.status == 401 {
+        let fresh = access_token(session, token)?
+        reply = send(method, url, fresh, body)?
+    }
+    if reply.status == 429 {
+        let wait = reply.retry_after
+        if wait > 5 { fail ApiError { status: 429, message: "Spotify is rate limiting. Try again in ${wait}s." } }
+        std.sys.Clock.sleep(std.time.seconds(std.num.max(wait, 1).to_i64()))
+        let again = access_token(session, "")?
+        reply = send(method, url, again, body)?
+    }
+    if reply.status >= 300 {
+        fail ApiError { status: reply.status, message: error_text(reply.status, reply.body) }
+    }
+    reply.body.clone()
+}
+
+pub fn get_json(session: std.sync.Mutex<Session>, path: str) -> std.json.Value needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let body = call(session, .Get, path, "")?
+    if body.is_empty() { return std.json.Value.Null }
+    try { std.json.Value.parse(body)? } catch { _ => fail ApiError { status: 0, message: "Spotify sent an unreadable reply" } }
+}
