@@ -50,10 +50,6 @@ pub struct Playing {
     cover: str = "",
 }
 
-/// A volume. Building one from a number over 100 stops the program instead of reaching Spotify.
-@derive(Show)
-pub type Percent = u64 where self <= 100
-
 /// A player command, run in order by the control worker.
 pub enum Command {
     Refresh,
@@ -66,7 +62,7 @@ pub enum Command {
     Next,
     Previous,
     Seek { ms: u64 },
-    Volume { percent: Percent },
+    Volume { percent: u64 },
     Shuffle { on: bool },
     Repeat { mode: str },
     Queue { uri: str, name: str },

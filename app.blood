@@ -175,7 +175,7 @@ priv fn enter(mut app: App, key: str, title: str, context: str) {
     }
     app.filter = ""
     app.search_due = 0
-    let incomplete = app.page.loading
+    let incomplete = app.page.loading || !app.page.error.is_empty()
     if key != "search:" && (!cached || incomplete || volatile_key(key)) { request(mut app) }
 }
 
@@ -537,9 +537,9 @@ pub fn key(mut app: App, code: u32, mods: u8) -> bool {
     else if code == 'R' { request(mut app) }
     else if (code == '+' || code == '=' || code == '-') && app.playing.active {
         let v = app.playing.volume
-        let to = std.num.min(if code == '-' { if v > 5 { v - 5 } else { 0 } } else { v + 5 }, 100)
+        let to = if code == '-' { if v > 5 { v - 5 } else { 0 } } else { std.num.min(v + 5, 100) }
         app.playing.volume = to
-        app.commands.push(Command.Volume { percent: Percent(to) })
+        app.commands.push(Command.Volume { percent: to })
         toast(mut app, "Volume $to%")
     } else if code == 's' {
         app.playing.shuffle = !app.playing.shuffle
