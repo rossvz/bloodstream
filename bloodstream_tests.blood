@@ -181,3 +181,25 @@ test "a very small terminal still draws" {
     screen.draw { mut v => draw(mut app, mut v) }
     assert app.height == 1
 }
+
+priv fn device(id: str, name: str, active: bool) -> Item {
+    Item { kind: .Device, id: id.clone(), name: name.clone(), info: if active { "active" } else { "" } }
+}
+
+test "playback goes to this computer, not the active or first device" {
+    let devices: Vec<Item> = [device("a", "arch", true), device("m", "Ross’s MacBook Pro", false)]
+    let d = choose_device(devices, "", ["Ross's MacBook Pro", "Rosss-MacBook-Pro"])
+    assert d is .Some(x) && x.id == "m"
+    assert choose_device(devices, "", ["Other Mac"]).is_none()
+}
+
+test "a picked device wins until it goes away" {
+    let devices: Vec<Item> = [device("a", "arch", true), device("m", "Mac", false)]
+    assert choose_device(devices, "a", ["Mac"]) is .Some(x) && x.id == "a"
+    assert choose_device(devices, "gone", ["Mac"]) is .Some(x) && x.id == "m"
+}
+
+test "spotifyd's default name counts as this computer" {
+    assert choose_device([device("d", "Spotifyd@arch", false)], "", ["arch"]) is .Some(x) && x.id == "d"
+    assert choose_device([device("d", "archive", false)], "", ["arch", ""]).is_none()
+}

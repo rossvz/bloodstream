@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A stand-in for Spotify's accounts and Web API, for running bloodstream end to end offline.
 
-Usage: fake_spotify.py PORT [--no-device]
+Usage: fake_spotify.py PORT [--no-device] [--playing]
+--playing starts with music on "Fake Speaker".
+POST /test/open adds the player "Test Mac", as opening the Spotify app would.
 Every request is logged to stderr.
 """
 import base64, hashlib, json, sys, time
@@ -9,8 +11,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, urlencode
 
 challenges = {}
-state = {"playing": False, "uri": "spotify:track:t0", "device": "--no-device" not in sys.argv,
-         "active": False, "progress": 30000, "volume": 50, "shuffle": False, "repeat": "off", "expired_once": False}
+devices = {} if "--no-device" in sys.argv else {"dev1": "Fake Speaker"}
+state = {"on": "dev1", "playing": "--playing" in sys.argv, "uri": "spotify:track:t0",
+         "active": "--playing" in sys.argv, "progress": 30000, "volume": 50, "shuffle": False, "repeat": "off", "expired_once": False}
 
 def track(i, name=None):
     return {"type": "track", "id": f"t{i}", "uri": f"spotify:track:t{i}", "name": name or f"Song {i:03d}",
@@ -54,6 +57,9 @@ class H(BaseHTTPRequestHandler):
         # Spotify answers 411 to a write that does not declare its length.
         if self.command in ("PUT", "POST") and self.headers.get("Content-Length") is None:
             return self.reply(411, {"error": {"status": 411, "message": "Length Required"}})
+        if p == "/test/open":
+            devices["mac1"] = "Test Mac"
+            return self.reply(204)
         if p == "/authorize":
             code = f"code{len(challenges)}"
             challenges[code] = q["code_challenge"][0]
@@ -105,21 +111,32 @@ class H(BaseHTTPRequestHandler):
             return self.reply(200, paged(track, q, 6))
         if p.startswith("/artists/"):
             return self.reply(200, paged(album, q, 14))
-        dev = {"id": "dev1", "name": "Fake Speaker", "type": "Speaker", "is_active": state["active"], "volume_percent": state["volume"]}
+        def dev(id):
+            return {"id": id, "name": devices[id], "type": "Computer", "is_active": state["active"] and state["on"] == id,
+                    "volume_percent": state["volume"]}
         if p == "/me/player/devices":
-            return self.reply(200, {"devices": [dev] if state["device"] else []})
+            return self.reply(200, {"devices": [dev(id) for id in devices]})
         if p == "/me/player" and self.command == "GET":
             if not state["active"]:
                 return self.reply(204)
-            return self.reply(200, {"is_playing": state["playing"], "progress_ms": state["progress"], "device": dev,
+            return self.reply(200, {"is_playing": state["playing"], "progress_ms": state["progress"], "device": dev(state["on"]),
                                     "shuffle_state": state["shuffle"], "repeat_state": state["repeat"],
                                     "item": track(int(state["uri"].rsplit("t", 1)[1]))})
         if p == "/me/player" and self.command == "PUT":
-            state["active"] = True
+            data = json.loads(body)
+            if data["device_ids"][0] not in devices:
+                return self.reply(404, {"error": {"status": 404, "message": "Device not found"}})
+            state.update(active=True, on=data["device_ids"][0])
+            if data.get("play"):
+                state["playing"] = True
             return self.reply(204)
         if p == "/me/player/play":
             if not state["active"] and "device_id" not in q:
                 return self.reply(404, {"error": {"status": 404, "message": "No active device", "reason": "NO_ACTIVE_DEVICE"}})
+            target = q.get("device_id", [state["on"]])[0]
+            if target not in devices:
+                return self.reply(404, {"error": {"status": 404, "message": "Device not found"}})
+            state["on"] = target
             data = json.loads(body) if body else {}
             if data.get("uris"):
                 state["uri"] = data["uris"][0]

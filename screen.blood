@@ -171,8 +171,8 @@ priv const HELP: [str; 16] = [
     " a           add to queue",
     " l           save to library        L        remove from library",
     "",
-    " Playback needs Spotify Premium and a running Spotify device.",
-    " Pick one under 8:Devices.",
+    " Music plays on this computer, through the Spotify app (Premium needed).",
+    " To play somewhere else, pick a device under 8:Devices.",
     "",
     " Any key closes this help.",
 ];

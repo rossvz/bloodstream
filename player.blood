@@ -1,0 +1,89 @@
+namespace bloodstream
+
+// Playback comes out of the computer bloodstream runs on, unless the user picks another device.
+
+/// Prints the names this computer may have in Spotify, one per line.
+priv const NAMES_SCRIPT: str = "if [ \"$$(uname -s)\" = Darwin ]; then scutil --get ComputerName; scutil --get LocalHostName; fi 2>/dev/null; n=$$(uname -n); echo \"$${n%%.*}\"";
+
+/// Opens the Spotify app behind the terminal. Exits non-zero when there is none to open.
+priv const OPEN_SCRIPT: str = "if [ \"$$(uname -s)\" = Darwin ]; then exec open -gja Spotify; fi
+[ -n \"$$DISPLAY$$WAYLAND_DISPLAY\" ] && command -v spotify || exit 1
+nohup spotify </dev/null >/dev/null 2>&1 &";
+
+/// Seconds to wait for a newly opened Spotify app to register as a device.
+priv const OPEN_WAIT: u64 = 20u64;
+
+/// Reduces a name to its letters and digits, so "Ross's MacBook" and "Rosss-MacBook" are equal.
+pub fn plain_name(name: str) -> str {
+    let out = ""
+    for c in name.chars() {
+        if c >= 'A' && c <= 'Z' { push_scalar(mut out, c + 32) }
+        else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c >= 128 && c != '’') { push_scalar(mut out, c) }
+    }
+    out
+}
+
+/// The device to play on: the one with id `target`, else one named like this computer.
+/// spotifyd calls itself `Spotifyd@host` by default.
+pub fn choose_device(devices: Vec<Item>, target: str, names: Vec<str>) -> Option<Item> {
+    for d in devices {
+        if !target.is_empty() && d.id == target { return .Some(d.clone()) }
+    }
+    let found: Option<Item> = .None
+    for d in devices {
+        if d.id.is_empty() { continue }
+        let have = plain_name(d.name)
+        for name in names {
+            let want = plain_name(name)
+            if want.is_empty() || (have != want && have != "spotifyd$want") { continue }
+            if !d.info.is_empty() { return .Some(d.clone()) }
+            if found.is_none() { found = .Some(d.clone()) }
+        }
+    }
+    found
+}
+
+priv fn shell(script: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push(script.clone())
+    std.sys.Process.run(cmd)?.stdout.clone()
+}
+
+/// What this computer is called: the configured `device`, else its own names.
+pub fn local_names(cfg: Config) -> Vec<str> needs { std.sys.Process } {
+    if !cfg.device.is_empty() { return [cfg.device.clone()] }
+    let out: Vec<str> = []
+    let text = shell(NAMES_SCRIPT) ?? ""
+    for line in text.split("\n") {
+        if !line.trim().is_empty() { out.push(line.trim().clone()) }
+    }
+    out
+}
+
+/// Finds the device to play on, if Spotify lists it now.
+pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
+    let v = get_json(session, "/me/player/devices")?
+    let devices: Vec<Item> = []
+    parse_devices(v, mut devices)
+    session.with({ mut s =>
+        let found = choose_device(devices, s.target, s.names)
+        if found is .Some(d) { s.target = d.id.clone() }
+        found
+    })
+}
+
+/// Like `find_player`, but opens the Spotify app here when nothing suitable is listed.
+pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
+    if find_player(session)? is .Some(d) { return d }
+    let name: str = session.with({ mut s => if s.names.is_empty() { "this computer" } else { s.names[0].clone() } })
+    let opened = try { let _ = shell(OPEN_SCRIPT)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+    if !opened {
+        fail ApiError { status: 404, message: "No Spotify player on $name. Open Spotify here, or pick a device under 8:Devices." }
+    }
+    for _ in 0..OPEN_WAIT {
+        std.sys.Clock.sleep(std.time.seconds(1))
+        if find_player(session)? is .Some(d) { return d }
+    }
+    fail ApiError { status: 404, message: "Spotify is not listed as \"$name\". Log in to the app here, or pick a device under 8:Devices." }
+}

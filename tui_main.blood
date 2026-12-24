@@ -32,7 +32,7 @@ priv fn handle_event(mut app: App, ev: terminal.Event, rx: [u8]) -> tui.Action {
 }
 
 /// Runs the interface until the user quits.
-pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
+pub fn run_tui(session: std.sync.Mutex<Session>) -> u8 needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc, std.os.ExitCleanup, std.tasks.Tasks } {
     let config = tui.RunConfig { title: "bloodstream" }
     let rt = tui.Runtime.new<Msg>(80u16, 24u16, ui.tokens.Theme.Dark, terminal.caps_from_env(), config)
     let wake = terminal.WakeChannel.open()
