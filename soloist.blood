@@ -58,6 +58,15 @@ priv fn soloist_dir(cfg: Config) -> str { "${cfg.dir}/soloist" }
 /// Written once Soloist has a login.
 priv fn paired_mark(cfg: Config) -> str { "${soloist_dir(cfg)}/paired" }
 
+/// Where Soloist keeps the user's key.
+priv fn key_file(cfg: Config) -> str { "${soloist_dir(cfg)}/data/credentials/api_key" }
+
+/// Makes the next setup ask for the key.
+pub fn forget_key(cfg: Config) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = key_file(cfg)
+    if std.sys.Fs.exists(file)? { std.sys.Fs.remove(file)? }
+}
+
 /// The player's name in Spotify's device list. It must differ from the Spotify app's.
 pub fn player_name(names: Vec<str>) -> str {
     if names.is_empty() { "bloodstream" } else { "${names[0]} (bloodstream)" }
@@ -106,16 +115,23 @@ priv fn install_soloist(cfg: Config, browser: bool) needs { std.sys.Fs, std.sys.
     let dir = soloist_dir(cfg)
     let program = "$dir/soloist"
     std.sys.Fs.make_dir_all(dir)?
-    std.sys.Stdio.write_out("\nDownloading Soloist from Spotify ...\n")?
-    if !run_here("sh", ["-c", "$FETCH$FETCH_NOW", "bloodstream", dir.clone()]) { fail app_error("Soloist could not be downloaded") }
+    // Setup that was broken off goes on with the pairing.
+    if !(std.sys.Fs.exists(key_file(cfg))? && std.sys.Fs.exists(program)?) {
+        std.sys.Stdio.write_out("\nDownloading Soloist from Spotify ...\n")?
+        if !run_here("sh", ["-c", "$FETCH$FETCH_NOW", "bloodstream", dir.clone()]) { fail app_error("Soloist could not be downloaded") }
 
-    std.sys.Stdio.write_out("\n1. Create a Soloist API key and copy it. It is free, and yours alone:\n\n     $KEY_URL\n\n")?
-    if browser { open_browser(KEY_URL) }
-    if !run_here(program, ["setup-api-key", "--data-dir", "$dir/data"]) { fail app_error("the key was not saved") }
+        std.sys.Stdio.write_out("\nStep 1 of 2: create a Soloist API key and copy it. It is free, and yours alone:\n\n  $KEY_URL\n\n")?
+        if browser { open_browser(KEY_URL) }
+        if !run_here(program, ["setup-api-key", "--data-dir", "$dir/data"]) { fail app_error("the key was not saved") }
+    }
 
     let name = player_name(local_names(cfg))
-    std.sys.Stdio.write_out("\n2. Open the Spotify app on your phone, or on any computer in this network, and pick\n   \"$name\" in its device list. This is needed only once. (Ctrl-C to cancel)\n\n")?
-    if !run_here(program, ["--device-name", name, "--data-dir", "$dir/data", "--pair"]) { fail app_error("Soloist was not logged in") }
+    std.sys.Stdio.write_out("\nStep 2 of 2: log Soloist in from a Spotify app. This is needed only once.\n\n  1. Leave this terminal open.\n  2. Open Spotify on your phone (same Wi-Fi) or on this computer, and play any song.\n  3. Open its device list and pick \"$name\".\n\nThis goes on by itself after that. Not in the list? A firewall here may be hiding it.\nWaiting for you to pick it... (Ctrl-C to cancel)\n\n")?
+    if !run_here(program, ["--device-name", name, "--data-dir", "$dir/data", "--pair"]) {
+        // The key may be at fault.
+        forget_key(cfg)?
+        fail app_error("Soloist was not logged in")
+    }
     std.sys.Fs.write(paired_mark(cfg), std.bytes.of_str("1\n"))?
 }
 
