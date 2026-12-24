@@ -251,11 +251,6 @@ priv fn draw_title(app: App, mut v: tui.View<Msg>, p: Palette, f: Frame) {
     if f.roomy { blank(mut v, 1) }
 }
 
-priv fn has_folders(app: App) -> bool {
-    for item in app.page.items { if item.kind == .Folder { return true } }
-    false
-}
-
 /// One list row. `at` is its position among the visible rows, `i` its index in the page.
 priv fn draw_row(app: App, mut v: tui.View<Msg>, p: Palette, at: u64, i: u64, wide: bool) {
     let kind = app.page.items[i].kind
@@ -276,14 +271,7 @@ priv fn draw_row(app: App, mut v: tui.View<Msg>, p: Palette, at: u64, i: u64, wi
     }) { mut v =>
         let mark = if selected { "▎" } else if playing { "♪" } else { "" }
         v.text(mark, .{ width: .Fixed(2u16), foreground: p.accent })
-        let name = app.page.items[i].name.clone()
-        if app.page.key == "playlists" && has_folders(app) {
-            let arrow = if kind != .Folder { "  " } else if app.filter.is_empty() && is_open(app, app.page.items[i].id) { "▾ " } else { "▸ " }
-            // Matches of the filter are listed without their folders.
-            let indent = if app.filter.is_empty() { repeated("  ", app.page.items[i].depth) } else { "" }
-            name = "$indent$arrow$name"
-        }
-        v.text_untrusted(name, .{ width: .FillWeight(5u8), bold: selected || active, foreground: if active { p.accent } else { p.text } })
+        v.text_untrusted(app.page.items[i].name, .{ width: .FillWeight(5u8), bold: selected || active, foreground: if active { p.accent } else { p.text } })
         v.spacer(.Fixed(2u16), .Fixed(1u16))
         v.text_untrusted(app.page.items[i].sub, .{ width: .FillWeight(3u8), foreground: detail })
         if wide {

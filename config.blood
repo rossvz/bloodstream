@@ -7,7 +7,7 @@ pub struct Config {
     port: u64 = 8888,
     /// Spotify's name for this computer, when it differs from the computer's own.
     device: str = "",
-    /// "app" plays through the Spotify app instead of the built-in player.
+    /// "app" plays through the Spotify app instead of Soloist.
     player: str = "",
     /// Where the config and login are kept, resolved once at startup.
     dir: str = "",

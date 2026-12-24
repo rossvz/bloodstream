@@ -403,8 +403,8 @@ test "covers are pictures only where the terminal can place them" {
     assert mode_in("dumb", .None) == .None
 }
 
-test "the built-in player is not mistaken for the Spotify app" {
-    let devices: Vec<Item> = [device("e", engine_name(["arch"]), false), device("app", "arch", false)]
+test "the player is not mistaken for the Spotify app" {
+    let devices: Vec<Item> = [device("e", player_name(["arch"]), false), device("app", "arch", false)]
     assert choose_device(devices, "", ["arch"]) is .Some(x) && x.id == "app"
     assert choose_device(devices, "e", ["arch"]) is .Some(x) && x.id == "e"
 }
@@ -442,21 +442,4 @@ test "reloading a page that is not fetched asks for nothing" {
     go_tab(mut app, 0)
     let _ = key(mut app, 'R', 0u8)
     assert app.loads.len() == 0 && !app.page.loading
-}
-
-test "left closes the folder around the selected playlist" {
-    let app = App.new()
-    go_tab(mut app, 2)
-    loaded(mut app, "playlists", [
-        Item { kind: .Folder, id: "f", name: "Folder" },
-        Item { kind: .Playlist, id: "a", name: "Inside", depth: 1 },
-        Item { kind: .Playlist, id: "b", name: "Outside" },
-    ])
-    let _ = key(mut app, terminal.KEY_ENTER, 0u8)
-    let _ = key(mut app, 'j', 0u8)
-    assert is_open(app, "f") && app.page.selected == 1
-    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
-    assert !is_open(app, "f") && !app.nav && app.page.selected == 0
-    let _ = key(mut app, terminal.KEY_LEFT, 0u8)
-    assert app.nav
 }

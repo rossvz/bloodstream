@@ -6,7 +6,7 @@ Spotify in your terminal, written in [Blood](https://github.com/anomalyco/blood)
 
 Search as you type, discover new releases and playlists by genre, browse your playlists, liked songs, albums, history, top tracks and queue, and control playback on any of your Spotify devices.
 
-Music plays on the computer you run bloodstream on, through a player built into it, and stops when you quit. No Spotify app is needed. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `9` Devices; that lasts until you quit.
+Music plays on the computer you run bloodstream on, through Spotify Soloist, Spotify's own player without a window. bloodstream starts Soloist and stops it when you quit, so the Spotify app does not have to be open. If music is already playing on another device when you start, it is left alone until you play, resume or skip something. To play somewhere else, pick a device under `9` Devices; that lasts until you quit.
 
 ## Requirements
 
@@ -36,7 +36,7 @@ The macOS binary is not notarised. If you download it with a browser, macOS bloc
 ./install.sh
 ```
 
-This installs the Blood 0.0.22 compiler into `~/.blood` and Rust into `~/.cargo` if you don't have them, builds bloodstream and copies it to `~/.local/bin`.
+This installs the Blood 0.0.22 compiler into `~/.blood` if you don't have it, builds bloodstream and copies it to `~/.local/bin`.
 
 ## Update
 
@@ -60,7 +60,13 @@ Spotify requires each app to have its own client ID, so the first login walks yo
 
 Your browser then opens to approve access. A client secret is optional: leave it blank and the login uses PKCE, which needs none.
 
-Then a second approval lets the built-in player stream music. It is separate because Spotify does not offer streaming to apps like the one you just created, so the player signs in as Spotify's own desktop client. Do this once on each computer.
+Then it sets up Soloist, once on each computer:
+
+1. It downloads Soloist from Spotify.
+2. You create a free API key on [Spotify's Soloist page](https://developer.spotify.com/dashboard/soloist) and paste it. The key is personal, so do not share it.
+3. You open the Spotify app on your phone or another computer in the same network and pick "<this computer> (bloodstream)" in its device list. That logs Soloist in.
+
+To skip this and play through the Spotify app instead, type `s` when asked.
 
 Over SSH, use `bloodstream login --manual` and paste the redirected address back.
 
@@ -100,10 +106,6 @@ The mouse works too: scroll, click to select, click again to open, click a view,
 
 Spotify gives personal apps no charts, recommendations or editorial playlists. Discover is built from what is left: albums released in the last two weeks, your top artists of the last four weeks, and playlists made by listeners, by genre or for what is trending. Each row is one entry in `discover.blood`.
 
-### Playlist folders
-
-Playlists keep the order and folders you gave them in Spotify. `Enter` opens or closes a folder, `Esc` inside one closes it, and `f` also finds playlists in closed folders. Spotify's Web API leaves folders out, so they come from the built-in player: they need its login, appear a few seconds after the first start, and follow changes within two minutes. Without it the list is flat.
-
 ### Album artwork
 
 The cover of the current song sits in the bottom left corner. Kitty and Ghostty show the real picture. Other terminals draw it with colored blocks, and so does tmux. It needs a window at least 72 columns wide and 20 rows high, and grows with the height.
@@ -118,9 +120,9 @@ The cover of the current song sits in the bottom left corner. Kitty and Ghostty 
 
 In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by you:
 
-- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match). Add `"device"` if Spotify lists this computer under a name other than its own; `bloodstream devices` shows the names. Set `"player": "app"` to play through the Spotify app instead of the built-in player
+- `config.json`: client ID, optional secret, and the callback `port` (change it if 8888 is taken, and update the redirect URI to match). Add `"device"` if Spotify lists this computer under a name other than its own; `bloodstream devices` shows the names. Set `"player": "app"` to play through the Spotify app instead of Soloist
 - `tokens.json`: your login
-- `engine/`: the player's login and volume, and `engine.log`, which says why when there is no sound
+- `soloist/`: Soloist with its key and login, and `soloist.log`, which may say why when there is no sound
 - `settings.json`: the theme you picked
 
 `BLOODSTREAM_CLIENT_ID` and `BLOODSTREAM_CLIENT_SECRET` override the file, as does `BLOODSTREAM_DEVICE`.
@@ -132,15 +134,13 @@ In `~/.config/bloodstream` (or `$XDG_CONFIG_HOME/bloodstream`), readable only by
   - Search returns 10 results per type at a time; more load as you scroll.
   - Spotify does not share the songs of some playlists, such as its own. `P` asks Spotify to play them anyway.
   - Artist top tracks, charts and recommendations are not available.
-- **The player is unofficial.** It uses [librespot](https://github.com/librespot-org/librespot) (MIT licence), an independent reimplementation of Spotify's protocol that Spotify does not support. A change on Spotify's side can break it until librespot catches up.
+- **Soloist builds stop working after 90 days.** bloodstream renews Soloist every month, and at once if it has expired.
+- Playlist folders are not shown, because Spotify does not offer them to other apps.
 - HTTP proxies are not supported.
 
 ## Develop
 
-The player in `engine/` is a Rust library linked into the program, so build it first:
-
 ```sh
-(cd engine && cargo build --release && cargo test --release)
 blood test
 blood check && blood lint
 ```
@@ -168,6 +168,6 @@ bloodstream login
 bloodstream
 ```
 
-The built-in player cannot connect to the fake server, so the second login is skipped there.
+Soloist cannot connect to the fake server, so its setup is skipped there.
 
 The address overrides are honoured only for `127.0.0.1`.

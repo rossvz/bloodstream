@@ -1,3 +1,0 @@
-[build]
-# Outside the folders that the Blood compiler scans.
-target-dir = "../.blood/engine"

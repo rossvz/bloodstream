@@ -5,7 +5,7 @@ Usage: fake_spotify.py PORT [--no-device] [--playing] [--lag]
 --playing starts with music on "Fake Speaker".
 --lag reports a change of device two seconds late, as Spotify can.
 POST /test/open adds the player "Test Mac", as opening the Spotify app would. With ?id=ID&name=NAME
-it adds that one, to stand in for the built-in player, which cannot connect to this server.
+it adds that one, to stand in for Soloist, which cannot connect to this server.
 Every request is logged to stderr.
 """
 import base64, hashlib, json, sys, time

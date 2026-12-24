@@ -105,7 +105,7 @@ test "playing opens Spotify here when it is not running" {
     let spotify = http.ClientStubConfig.empty()
         .with_route(stub("/me/player/devices", 200, "{\"devices\": [{\"id\": \"m\", \"name\": \"Some Mac\", \"is_active\": true}]}"))
         .with_default_reply(http.StubReply.Ok { status: 204 })
-    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { http.Client.Stub(move spotify), DeskComputer, std.sys.Clock.Test, std.sys.MemFs } {
         let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session("good"))
         defer close_session(move session)
         let _ = send_command(session, Command.PlayUris { uris: ["spotify:track:1"] })?
@@ -113,16 +113,14 @@ test "playing opens Spotify here when it is not running" {
     }
 }
 
-test "nothing plays through the Spotify app while the built-in player is away" {
-    // Spotify still lists the player from an earlier run, and the app is open and active.
-    let list = "{\"devices\": [{\"id\": \"app\", \"name\": \"Desk\", \"is_active\": true}, {\"id\": \"own\", \"name\": \"Desk (bloodstream)\"}]}"
+test "nothing plays through the Spotify app while Soloist is away" {
+    let list = "{\"devices\": [{\"id\": \"app\", \"name\": \"Desk\", \"is_active\": true}]}"
     let spotify = http.ClientStubConfig.empty()
         .with_route(stub("/me/player/devices", 200, list))
         .with_default_reply(http.StubReply.Ok { status: 204 })
-    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs } {
+    provide { http.Client.Stub(move spotify), DeskComputer, std.sys.Clock.Test, std.sys.MemFs } {
         let start = test_session("good")
-        start.target = "own"
-        start.engine_id = "own"
+        start.player = "Desk (bloodstream)"
         start.running = true
         let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(move start)
         defer close_session(move session)
@@ -132,9 +130,25 @@ test "nothing plays through the Spotify app while the built-in player is away" {
     }
 }
 
+test "music plays through Soloist, not the open Spotify app" {
+    let list = "{\"devices\": [{\"id\": \"app\", \"name\": \"Desk\", \"is_active\": true}, {\"id\": \"own\", \"name\": \"Desk (bloodstream)\"}]}"
+    let spotify = http.ClientStubConfig.empty()
+        .with_route(stub("/me/player/devices", 200, list))
+        .with_default_reply(http.StubReply.Ok { status: 204 })
+    provide { http.Client.Stub(move spotify), DeskComputer, std.sys.Clock.Test, std.sys.MemFs } {
+        let start = test_session("good")
+        start.player = "Desk (bloodstream)"
+        start.running = true
+        let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(move start)
+        defer close_session(move session)
+        let _ = send_command(session, Command.PlayUris { uris: ["spotify:track:1"] })?
+        assert sent() == ["/me/player/play?device_id=own"]
+    }
+}
+
 test "commands reach Spotify in the order they were given" {
     let spotify = http.ClientStubConfig.empty().with_default_reply(http.StubReply.Ok { status: 204 })
-    provide { http.Client.Stub(move spotify), DeskComputer, EngineSys, std.sys.Clock.Test, std.sys.MemFs, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
+    provide { http.Client.Stub(move spotify), DeskComputer, std.sys.Clock.Test, std.sys.MemFs, terminal.TermWakeCtlSys, terminal.TermWakeSys, std.os.Libc } {
         let session: std.sync.Mutex<Session> = std.sync.Mutex.new<Session>(test_session("good"))
         defer close_session(move session)
         let wake = terminal.WakeChannel.open()

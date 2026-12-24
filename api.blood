@@ -8,9 +8,9 @@ pub struct Session {
     names: Vec<str> = [],
     /// Id of the device to play on, once found or picked.
     target: str = "",
-    /// Id of the built-in player, or "" when it is not set up.
-    engine_id: str = "",
-    /// Whether this process runs the built-in player.
+    /// What Spotify calls the player that bloodstream runs here, or "" when it is not set up.
+    player: str = "",
+    /// Whether this process runs that player.
     running: bool = false,
 }
 

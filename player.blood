@@ -10,7 +10,7 @@ priv const OPEN_SCRIPT: str = "if [ \"$$(uname -s)\" = Darwin ]; then exec open 
 [ -n \"$$DISPLAY$$WAYLAND_DISPLAY\" ] && command -v spotify || exit 1
 nohup spotify </dev/null >/dev/null 2>&1 &";
 
-/// Seconds to wait for a newly opened Spotify app to register as a device.
+/// Seconds to wait for a player to register as a device.
 priv const OPEN_WAIT: u64 = 20u64;
 
 /// Reduces a name to its letters and digits, so "Ross's MacBook" and "Rosss-MacBook" are equal.
@@ -61,55 +61,41 @@ pub fn local_names(cfg: Config) -> Vec<str> needs { std.sys.Process } {
     out
 }
 
-/// Finds the device to play on, if Spotify lists it now. While the built-in player runs, that is
-/// the picked device or the player itself; otherwise the picked device or the Spotify app here.
-pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs, EngineSys } fails { ApiError } {
+/// Finds the device to play on, if Spotify lists it now. While Soloist runs, that is the picked
+/// device or Soloist; otherwise the picked device or the Spotify app here.
+pub fn find_player(session: std.sync.Mutex<Session>) -> Option<Item> needs { http.Client, std.sys.Clock, std.sys.Fs } fails { ApiError } {
     let v = get_json(session, "/me/player/devices")?
     let devices: Vec<Item> = []
     parse_devices(v, mut devices)
-    let up = engine_up()
     session.with({ mut s =>
-        let none: Vec<str> = []
-        let found = if !s.running {
-            choose_device(devices, s.target, s.names)
-        } else if s.target != s.engine_id && choose_device(devices, s.target, none) is .Some(d) {
-            Option.Some(d)
-        } else if up || is_loopback_base(s.cfg.api_base) {
-            // Spotify may still list the player from a run that has ended, so it must be up too.
-            choose_device(devices, s.engine_id, none)
-        } else {
-            Option<Item>.None
-        }
+        let names: Vec<str> = if s.running { [s.player.clone()] } else { s.names.clone() }
+        let found = choose_device(devices, s.target, names)
         if found is .Some(d) { s.target = d.id.clone() }
         found
     })
 }
 
-/// Like `find_player`, but waits for the built-in player, or without one opens the Spotify app.
-pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process, EngineSys } fails { ApiError } {
+/// Like `find_player`, but waits for Soloist, or without it opens the Spotify app.
+pub fn need_player(session: std.sync.Mutex<Session>) -> Item needs { http.Client, std.sys.Clock, std.sys.Fs, std.sys.Process } fails { ApiError } {
     if find_player(session)? is .Some(d) { return d }
     let running: bool = session.with({ mut s => s.running })
-    let has_engine: bool = session.with({ mut s => !s.engine_id.is_empty() })
-    if running {
-        for _ in 0..OPEN_WAIT {
-            if engine_needs_login() { break }
-            std.sys.Clock.sleep(std.time.seconds(1))
-            if find_player(session)? is .Some(d) { return d }
-        }
-        let why = engine_message()
-        fail ApiError { status: 404, message: "Cannot play here yet: ${if why.is_empty() { "the player is still connecting" } else { why }}" }
-    }
-    if has_engine {
+    let has_player: bool = session.with({ mut s => !s.player.is_empty() })
+    if has_player && !running {
         fail ApiError { status: 404, message: "Nothing here can play. Open the bloodstream interface first." }
     }
     let name: str = session.with({ mut s => if s.names.is_empty() { "this computer" } else { s.names[0].clone() } })
-    let opened = try { let _ = shell(OPEN_SCRIPT)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
-    if !opened {
-        fail ApiError { status: 404, message: "No Spotify player on $name. Open Spotify here, or pick a device under Devices." }
+    if !running {
+        let opened = try { let _ = shell(OPEN_SCRIPT)?; true } catch { std.sys.IoError { .. } | std.sys.Nonzero { .. } => false }
+        if !opened {
+            fail ApiError { status: 404, message: "No Spotify player on $name. Open Spotify here, or pick a device under Devices." }
+        }
     }
     for _ in 0..OPEN_WAIT {
         std.sys.Clock.sleep(std.time.seconds(1))
         if find_player(session)? is .Some(d) { return d }
+    }
+    if running {
+        fail ApiError { status: 404, message: "The player has not connected to Spotify. If this lasts, run `bloodstream login`." }
     }
     fail ApiError { status: 404, message: "Spotify is not listed as \"$name\". Log in to the app here, or pick a device under Devices." }
 }
