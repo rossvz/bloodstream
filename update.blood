@@ -1,0 +1,64 @@
+namespace bloodstream
+
+/// Release builds replace this with their tag, less the `v`. See `.github/workflows/release.yml`.
+pub const VERSION: str = "0.1.0";
+
+/// Replaces the binary `$1`, at version `$2`, with the latest release. The download is unpacked
+/// beside the binary, so the final rename is atomic and a failure leaves the old one in place.
+priv const UPDATE_SCRIPT: str = "set -eu
+self=$$1 current=$$2
+repo=https://github.com/rossvz/bloodstream
+fail() { echo \"bloodstream: $$1\" >&2; exit 1; }
+
+case \"$$(uname -sm)\" in
+  'Linux x86_64') target=linux-x86_64 ;;
+  'Linux aarch64') target=linux-arm64 ;;
+  'Darwin arm64') target=macos-arm64 ;;
+  *) fail \"there are no releases for $$(uname -sm)\" ;;
+esac
+for tool in curl tar; do
+  command -v \"$$tool\" >/dev/null 2>&1 || fail \"update needs $$tool\"
+done
+
+url=$$(curl -fsSLI --connect-timeout 15 -o /dev/null -w '%{url_effective}' \"$$repo/releases/latest\") || fail 'could not reach GitHub'
+tag=$${url##*/}
+case \"$$tag\" in v0.1.*) ;; *) fail \"unexpected release $$tag; update by hand from $$repo/releases\" ;; esac
+if [ \"$${tag##*.}\" -le \"$${current##*.}\" ]; then
+  echo \"Already up to date ($$current).\"
+  exit 0
+fi
+
+echo \"Updating to $${tag#v}...\"
+file=bloodstream-$$target.tar.gz
+tmp=$$(mktemp -d \"$${self%/*}/.bloodstream-update.XXXXXX\") || fail \"cannot write to $${self%/*}\"
+trap 'rm -f \"$$tmp/$$file\" \"$$tmp/SHA256SUMS.txt\" \"$$tmp/bloodstream\"; rmdir \"$$tmp\"' EXIT
+trap 'exit 1' HUP INT TERM
+for name in \"$$file\" SHA256SUMS.txt; do
+  curl -fsSL --connect-timeout 15 -o \"$$tmp/$$name\" \"$$repo/releases/download/$$tag/$$name\" || fail \"could not download $$name\"
+done
+if command -v sha256sum >/dev/null 2>&1; then sum=$$(sha256sum \"$$tmp/$$file\"); else sum=$$(shasum -a 256 \"$$tmp/$$file\"); fi
+grep -qxF \"$${sum%% *}  $$file\" \"$$tmp/SHA256SUMS.txt\" || fail 'the download does not match its checksum'
+tar --no-same-owner -xzf \"$$tmp/$$file\" -C \"$$tmp\" bloodstream
+\"$$tmp/bloodstream\" version >/dev/null || fail 'the new version does not run on this computer'
+mv -f \"$$tmp/bloodstream\" \"$$self\"
+echo \"Updated $$self to $${tag#v}.\"
+";
+
+/// Installs the latest release over the running binary. The script reports its own errors.
+pub fn update() -> u8 needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("sh")
+    cmd.args.push("-c")
+    cmd.args.push(UPDATE_SCRIPT.clone())
+    cmd.args.push("sh")
+    cmd.args.push(std.sys.Process.self_path()?)
+    cmd.args.push(VERSION.clone())
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    try {
+        let _ = std.sys.Process.run(cmd)?
+        0
+    } catch {
+        std.sys.Nonzero { .. } => 1
+        _ => ?
+    }
+}

@@ -37,6 +37,14 @@ The macOS binary is not notarised. If you download it with a browser, macOS bloc
 
 This installs the Blood 0.0.22 compiler into `~/.blood` if you don't have it, builds bloodstream and copies it to `~/.local/bin`.
 
+## Update
+
+```sh
+bloodstream update
+```
+
+This replaces the `bloodstream` you ran with the latest release, wherever it is installed. It needs no compiler, and it also replaces a build you made from source.
+
 ## Log in
 
 ```sh

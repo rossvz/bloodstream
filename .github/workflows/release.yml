@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# Runs can finish out of order, which would publish an older commit as the latest release.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   BLOOD_VERSION: 0.0.22
 
@@ -41,8 +46,10 @@ jobs:
           CPU: ${{ matrix.cpu }}
         run: |
           if [ -n "$CPU" ]; then export BLOOD_CPU="$CPU"; fi
+          # Stamped so `bloodstream update` can tell which release it is.
+          perl -pi -e 's/^(pub const VERSION: str = ").*"/${1}0.1.$ENV{GITHUB_RUN_NUMBER}"/' update.blood
           blood build bloodstream.main --release -o bloodstream
-          ./bloodstream --version
+          ./bloodstream --version | grep -F "0.1.$GITHUB_RUN_NUMBER"
       - name: Package
         run: |
           mkdir dist
